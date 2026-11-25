@@ -1,39 +1,49 @@
 # Roadmap
 
-Draft milestones. The issue list will be attached per milestone later.
+Mirrors the GitHub milestones and issues in `MateosXhukellari/XRenderer`.
+Issue numbers here match GitHub. Keep this file in sync when issues change.
 
-## M0 — Bootstrap
-Repo layout, cargo workspace, CLAUDE.md, docs, GPU check script.
-**Done when:** `cargo clippy`/`cargo test` pass and `gpu_check.py` reports the
-1660 Ti with CUDA.
+## M0 Setup
 
-## M1 — Capture and present spike (Rust)
-Capture the Sekiro window with WGC and present it 1:1 in a borderless window
-(no upscaling yet). Use RAII D3D wrappers and the debug layer.
-**Done when:** passthrough runs at 60 fps with flat memory. Rust vs C++ is
-decided (issue 10).
+- [x] #1 Bootstrap repo and docs. Done when: the bootstrap commit is pushed.
+- [ ] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
 
-## M2 — Baseline upscale and measurement
-Bicubic upscale compute shader, GPU timestamp queries, frame-time and VRAM
-logging, and the soak-test harness.
-**Done when:** the bicubic baseline cost is measured on the 1660 Ti and the
-1-hour soak test passes.
+## M1 Prove the model
 
-## M3 — Data and training
-Paired-frame capture tool, dataset tooling, fp32 training of a residual CNN,
-and a pack exporter plus `PACK_FORMAT.md` v1. The Rust `pack` crate parses
-packs, with a Python -> Rust conformance test.
-**Done when:** a trained pack beats bicubic on held-out frames (PSNR/SSIM plus
-eyeballing).
+- [ ] #3 Data sampling with synthetic data. Done when: it produces paired crops and a unit test passes.
+- [ ] #4 Tiny residual upscaler and training loop. Done when: it reports PSNR against bicubic and beats it on synthetic data.
+- [ ] #5 Pack format v1. Done when: Python exports a pack, the xrender-pack crate parses and verifies it, a conformance test passes, and docs/PACK_FORMAT.md is complete.
+- [ ] #6 Compute budget report. Done when: it prints MACs per frame at 720p input and the PyTorch timing on the 1660 Ti.
+- [ ] #7 Dataset capture tool and guide (on Windows). Done when: it saves paired screenshots of Sekiro at two resolutions from static scenes.
+- [ ] #8 Legal check on training from game frames and distributing packs. Done when: findings and a decision are in docs/DECISIONS.md.
+- [ ] #9 Train on real Sekiro frames. Done when: a gate report compares the result with bicubic and FSR 1, and the decision to continue or stop is recorded.
 
-## M4 — Neural upscaler in the runtime
-HLSL inference (FP16, then INT8 on SM 6.4), model tiers, and a governor that
-picks the tier.
-**Done when:** the upscaler costs about 2-4 ms per frame at 720p input with
-<= 0.5 GB extra VRAM, and tier fallback works under load.
+## M2 Windows runtime
 
-## M5 — Distribution
-Pack signing, the axum registry, and the Tauri settings app over IPC. Legal
-review is done before any packs are distributed.
-**Done when:** a player can download a signed pack and enable it from the
-settings app.
+- [ ] #10 Rust spike: capture a window and present it. Done when: it builds on Windows with cargo, a window is captured into a GPU texture and shown, and we record whether to keep Rust or switch to C++.
+- [ ] #11 Capture hardening. Done when: a borderless Sekiro window is captured with a preallocated texture pool, handles resize, and does no per-frame allocation.
+- [ ] #12 Present pass-through. Done when: the output window runs with VSync and frame pacing, and the added latency is measured.
+- [ ] #13 Baseline upscale shader. Done when: an HLSL bicubic/Lanczos compute pass runs in the pipeline.
+- [ ] #14 Run the network in HLSL. Done when: it loads a pack, runs in FP16, and matches the Python output on a golden test.
+- [ ] #15 GPU timing and VRAM readout. Done when: it shows GPU timestamps per pass and the VRAM budget from DXGI.
+
+## M3 Control and stability
+
+- [ ] #16 Governor v1. Done when: it drops to a cheaper tier when the frame-time budget is exceeded and recovers afterwards.
+- [ ] #17 Hotkeys and a small stats overlay. Done when: it can toggle the upscaler, change the ratio and show live stats.
+- [ ] #18 Scale ratios. Done when: the 1.5x versus 2x decision from DECISIONS.md is implemented.
+- [ ] #19 Benchmark harness. Done when: it logs GPU time, VRAM, temperature and power to CSV and compares configurations.
+- [ ] #20 Memory soak test. Done when: a 1-hour run shows flat RAM and VRAM and a clean live-object report.
+
+## M4 Distribution
+
+- [ ] #21 Registry service with tests and Docker compose. Done when: it lists and serves packs and tests pass.
+- [ ] #22 Pack download and verification in the client. Done when: it downloads, checks sha256 and caches packs.
+- [ ] #23 CI. Done when: cargo fmt/clippy/test run for Rust, pytest for training, and the runtime builds on a Windows runner.
+- [ ] #24 Tauri settings app. Done when: it toggles the upscaler, picks a pack, shows live stats, and closing it does not affect the running upscaler.
+
+## M5 Beta
+
+- [ ] #25 Release packaging and docs. Done when: there is a zip or installer, a README with known issues, a license, and a note that it is for single-player use only.
+- [ ] #26 Beta test on at least three different GPUs. Done when: feedback and logs are collected.
+- [ ] #27 Tag v0.1.0-beta. Done when: the release notes are published.

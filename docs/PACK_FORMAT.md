@@ -1,7 +1,8 @@
 # Model pack format
 
-**Status: draft, not yet specified.** It will be pinned down in M3. Keep this
-file in sync with `crates/pack` and the Python exporter in the same commit.
+**Status: draft, not yet specified.** It will be pinned down in issue #5 (M1).
+Keep this file in sync with `crates/pack` and the Python exporter in the same
+commit.
 
 What is already decided:
 
@@ -11,6 +12,6 @@ What is already decided:
     sha256 of `weights.bin`).
   - `weights.bin`: the raw weights, **fp16 little-endian**, concatenated at
     the offsets listed in the manifest.
-- Packs are signed (scheme TBD, M5).
+- Packs are signed (scheme TBD, M4).
 - The format must not depend on the runtime language (Rust or C++).
 - A conformance test checks that a pack exported by Python loads in Rust.
