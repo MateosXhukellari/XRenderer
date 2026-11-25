@@ -36,6 +36,21 @@ shader cores, and SM 6.4 adds packed INT8 dot products (`dot4add_i8packed`).
 To decide: which is actually faster for our layer shapes, and how much quality
 INT8 quantization costs. Measure both. Do not assume.
 
+### 3b. Model size vs compute budget (input for #6)
+First data on synthetic 2x data (CPU, 4000 steps, `python -m xrender_train.train`).
+Bicubic scores 29.43 dB on the validation set:
+
+| Model | MACs per LR pixel | GMAC per 720p frame | Val PSNR | Gain |
+|---|---|---|---|---|
+| 16 ch, depth 3 (default) | 4,464 | 4.1 | 29.79 dB | +0.35 dB |
+| 32 ch, depth 5 | 31,968 | 29.5 | 32.16 dB | +2.73 dB |
+
+Rough ceiling: the GTX 1660 Ti does about 5.4 TFLOPS fp32, i.e. about 2.7
+TMAC/s, so 29.5 GMAC is at least 11 ms in fp32. That is far over the 2-4 ms
+budget. We need something in between (for example, depth helps more than
+width), plus FP16 or INT8. #6 measures the real timings; synthetic gains
+won't transfer 1:1 to Sekiro (#9).
+
 ### 4. Rust vs C++20 runtime
 The decision comes after the one-day spike (issue 10). Criteria: how painful
 the `windows` crate COM ergonomics are, how D3D debug-layer output and
