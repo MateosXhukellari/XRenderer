@@ -1,0 +1,9 @@
+[project]
+name = "xrender-train"
+version = "0.0.0"
+description = "XRender training and data tools (offline only)."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

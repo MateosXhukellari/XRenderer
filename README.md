@@ -51,6 +51,13 @@ python training\gpu_check.py
 Expected output: `CUDA available: True`, the name `NVIDIA GeForce GTX 1660 Ti`,
 `compute cap.: 7.5`, about 6 GiB VRAM, and `fp32 matmul on GPU: ok`.
 
+Training tests (they also pass on CPU):
+
+```powershell
+cd training
+python -m pytest
+```
+
 > We train in **fp32**: GTX 16xx cards have known fp16 problems in PyTorch.
 
 ### 4. Run (placeholder)
