@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+# `unsafe_code = "forbid"` is set per crate with #![forbid(unsafe_code)],
+# because the `gpu` crate is the one place unsafe is allowed.
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every `unsafe {}` block needs a `// SAFETY:` comment (enforced in `gpu`).
+undocumented_unsafe_blocks = "deny"

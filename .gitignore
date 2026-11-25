@@ -1,0 +1,41 @@
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+runs/
+wandb/
+
+# NEVER commit game frames or model packs
+/data/
+/packs/*
+!/packs/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Compiled shaders (built from shaders/*.hlsl)
+*.cso
+*.dxil
+
+# Profiling / captures
+*.pix
+*.wpix
+*.etl
+*.nsys-rep
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local Claude Code settings
+.claude/settings.local.json
