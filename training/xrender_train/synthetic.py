@@ -55,10 +55,10 @@ def synthetic_image(
             mask = u * u + v * v < r * r
         elif kind == 2:  # stripes clipped to a disc (high-frequency texture)
             r = 0.1 + rand(1).item() * 0.3
-            freq = 8 + rand(1).item() * 40
+            freq = 4 + rand(1).item() * 16
             mask = (u * u + v * v < r * r) & (torch.sin(2 * math.pi * freq * u) > 0)
-        else:  # thin line (can be thinner than a low-res pixel)
-            width = 0.002 + rand(1).item() * 0.01
+        else:  # thin line (about 0.5-2 HR pixels wide at 128 px)
+            width = 0.004 + rand(1).item() * 0.012
             mask = v.abs() < width
         img = torch.where(mask, color, img)
 
