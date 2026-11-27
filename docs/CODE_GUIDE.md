@@ -1,0 +1,364 @@
+# Code guide
+
+What the code does today, file by file, and why it is built that way. Read
+this first if you are new to the repo or to graphics. Each graphics term is
+explained the first time it appears and collected in the glossary at the end.
+
+Related docs: `ARCHITECTURE.md` (the target design), `PACK_FORMAT.md` (the
+model file spec), `DECISIONS.md` (open questions and measurements),
+`ROADMAP.md` (issues). Keep this guide in sync when code changes.
+
+## 1. The idea in one paragraph
+
+A game renders fewer pixels (for example 1280x720 instead of 2560x1440), so
+the GPU does less work. We then upscale the frame in two steps. First a
+**bicubic** upscale: a fixed formula that blends each output pixel from a 4x4
+neighbourhood of input pixels. It is cheap but blurry. Then a tiny neural
+network predicts a **residual**: a small per-pixel correction added on top of
+the bicubic image to restore sharp edges. The network is trained per game, on
+pairs of low-res and high-res frames of the same scene. Because it only
+corrects bicubic, it can't invent new content.
+
+```
+LR frame (what the game renders)
+  │
+  ├──── bicubic x2 ─────────────────────────────┐
+  │                                             + ──> HR estimate (what the player sees)
+  └── conv ─ReLU─ conv ─ReLU─ conv ─ pixel shuffle ┘
+      (the tiny network: learns only the correction)
+```
+
+**LR** is low resolution (the input). **HR** is high resolution (the target).
+
+## 2. What exists today and what is a placeholder
+
+| Area | Status |
+|---|---|
+| `training/`: synthetic data, model, training, export, budget report | Working, tested |
+| `crates/pack`: model pack reader and validator | Working, tested |
+| `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
+| `crates/runtime`: capture, upscale, present | Placeholder (#10 onwards) |
+| `crates/gpu`: D3D11 wrappers | Empty (#10) |
+| `crates/registry`: pack server | Placeholder (#21) |
+| `shaders/`: HLSL | Empty (#13, #14) |
+| Real Sekiro frames | Not yet (#7, #9) |
+
+The work so far answers one question before any runtime exists: **can a
+network small enough for the frame budget beat bicubic by enough to be worth
+it?** Everything under `training/` serves that question.
+
+## 3. Training pipeline (`training/xrender_train/`)
+
+Python 3.12 + PyTorch. Offline only: none of it runs on the player's PC.
+Always run it from `training/` (`python -m xrender_train.<module>`).
+
+### 3.1 `synthetic.py`: fake game frames
+
+`synthetic_image(size, gen)` draws a "game-like" test image: a colour
+gradient with random rectangles, discs, striped discs and thin lines on top.
+These are exactly the features upscalers get wrong (hard edges, fine
+repeating patterns, 1-pixel lines).
+
+- **Supersampling (SSAA):** shapes are drawn at 4x the size and averaged
+  down, which gives soft, correct edges like a well anti-aliased game frame.
+  **Anti-aliasing** means smoothing the jagged "staircase" edges you get
+  when a shape doesn't line up with the pixel grid.
+- A little random noise is added so the network can't overfit to perfectly
+  flat colours.
+- It is deterministic. The same `torch.Generator` seed gives the same image,
+  so training runs are reproducible.
+
+This exists so we could build and test the whole pipeline before capturing
+real frames (#7, #9).
+
+### 3.2 `data.py`: LR/HR pairs and crops
+
+- `make_lr(hr, scale)` makes the low-res version by averaging each `2x2`
+  block of pixels (a **box filter**). This is an assumption: a game rendering
+  at low resolution is usually sharper and more aliased than that. Real
+  paired frames replace it later.
+- `random_pair_crop(lr, hr, lr_crop, scale, gen)` cuts the **same region**
+  out of both images: a `32x32` LR patch and the matching `64x64` HR patch.
+  If the crops weren't aligned, the network would learn to shift the image.
+- `SyntheticPairs` generates a pool of images once, then serves random batches
+  of crops: LR `(B, 3, 32, 32)` and HR `(B, 3, 64, 64)`.
+
+Shapes are PyTorch's `(batch, channels, height, width)`. "3 channels" means
+R, G and B.
+
+### 3.3 `model.py`: the network
+
+`ResidualUpscaler(scale=2, channels=16, depth=3)`:
+
+1. `base = bicubic(lr)`: PyTorch's bicubic, `a = -0.75`, `align_corners=False`.
+   The HLSL shader must reproduce this exactly (spelled out in
+   `PACK_FORMAT.md`).
+2. `depth` **3x3 convolutions** run at LR resolution. A convolution computes
+   each output pixel as a weighted sum of a 3x3 neighbourhood across all
+   input channels. The weights are what training learns. **Channels** here
+   are feature maps: 16 channels means 16 numbers per pixel, not 16 colours.
+   **ReLU** (`max(x, 0)`) between layers makes the network non-linear.
+3. The last conv outputs `3 * 2 * 2 = 12` channels per LR pixel. **Pixel
+   shuffle** rearranges those 12 numbers into a 2x2 block of RGB output
+   pixels. That is how the network "upscales" while doing all its work at
+   the cheap low resolution.
+4. `output = base + residual`.
+
+Design details that matter later:
+
+- The **last conv starts at zero**, so an untrained model is exactly bicubic
+  (a test checks this). The network starts from a safe baseline and can
+  only learn corrections.
+- **Replicate padding:** at the image border, the 3x3 window reads the
+  nearest edge pixel. In HLSL that's just clamping coordinates, so it's
+  easy to match.
+- `macs_per_lr_pixel()` counts the multiply-accumulates (MACs) per input
+  pixel: `9 * in * out` summed over the convs. Cost grows with
+  `channels²`, which is why width is expensive.
+
+### 3.4 `metrics.py`: PSNR
+
+`psnr(pred, target, border)` returns `10 * log10(1 / MSE)` in dB, where MSE is
+the mean squared pixel error, for images in `[0, 1]`. Higher is better. About
++0.5 dB is visible on edges. A few border pixels are ignored because the
+edges of an image are always handled worse. PSNR is a crude proxy, so always
+look at the images too.
+
+### 3.5 `train.py`: the training loop
+
+`python -m xrender_train.train [--channels 16 --depth 3 --steps 2000 ...]`.
+Every field of `TrainConfig` is a command-line flag.
+
+One step:
+
+1. Take a batch of 32 LR/HR crop pairs from the training pool.
+2. `loss = L1(model(lr), hr)`, the mean absolute error. L1 keeps edges
+   sharper than squared error (L2), which averages them into blur.
+3. Backpropagate, then take one **Adam** optimizer step. The learning rate
+   follows a **cosine schedule**: it starts high and decays smoothly to zero
+   by the last step.
+4. Every `log_every` steps, evaluate PSNR on a separate validation set (a
+   different seed range, never trained on): bicubic vs model.
+
+It ends with a `RESULT` line (bicubic dB, model dB, gain), and the exit code
+is non-zero if the model didn't beat bicubic. `--save` writes the PyTorch
+weights; `--export DIR` writes a model pack.
+
+It always trains in **fp32** (32-bit floats). GTX 16xx cards have known fp16
+problems in PyTorch training.
+
+### 3.6 `export.py`: writing a model pack
+
+`export_pack(model, out_dir, name, game)` writes `manifest.json` +
+`weights.bin`, the format the runtime will load (spec: `PACK_FORMAT.md`).
+
+- Weights are stored as **fp16** (16-bit floats): half the size, and Turing
+  GPUs compute fp16 at double rate. The export fails if a value overflows
+  fp16.
+- Each tensor starts on a 16-byte boundary, so GPU buffer reads stay aligned.
+- The manifest records each layer's shape, activation and `{offset, count}`
+  into the weights file, plus the sha256 of the weights file.
+- `fixture_model()` builds a tiny model with formula-generated weights. Its
+  pack is committed as the cross-language test fixture (section 4.2). It is
+  not a trained model, so the "never commit packs" rule doesn't apply.
+
+### 3.7 `budget.py`: the compute budget report (#6)
+
+`python -m xrender_train.budget` answers whether a model is cheap enough. For
+each model size (`16x3` means 16 channels, depth 3) it prints:
+
+- MACs per LR pixel, and GMAC (billions of MACs) per 720p frame.
+- The median PyTorch forward time in fp32, plus fp16 on CUDA. A bicubic-only
+  row shows the baseline cost.
+- TMAC/s, the achieved throughput. The 1660 Ti's fp32 peak is about
+  2.7 TMAC/s, so this shows how far PyTorch is from the hardware limit.
+
+Treat these times as an **upper bound** for the final shaders: PyTorch runs
+one GPU kernel per layer and writes every intermediate result to VRAM, which
+a fused HLSL shader can avoid. The target is 2-4 ms per frame.
+
+### 3.8 `gpu_check.py`
+
+It prints the Python, torch and CUDA versions and the GPU name, compute
+capability and VRAM, then runs a real fp32 matrix multiply on the GPU. That
+catches the "no kernel image" error a wheel gives when it wasn't built for
+your GPU. Exit code 0 means CUDA works. **Compute capability** 7.5 is Turing,
+the GTX 16xx/RTX 20xx generation.
+
+## 4. Model packs in Rust (`crates/pack`)
+
+### 4.1 `xrender_pack::Pack`
+
+`Pack::load_dir(dir)` (or `Pack::parse(json, bytes)`) returns a pack that has
+been **fully validated**, so any `Pack` value you hold is safe to upload to
+the GPU. Validation:
+
+- The JSON has no unknown fields (`serde(deny_unknown_fields)`), and
+  `format`/`format_version` match. Unknown versions are rejected rather than
+  guessed.
+- The architecture, padding and bicubic settings are the ones the runtime
+  implements.
+- The weights file size and sha256 match the manifest.
+- Every tensor has the right element count for its shape, a 16-byte-aligned
+  offset, and lies inside the file. The arithmetic is overflow-checked, so a
+  malicious manifest can't wrap around.
+- The layer chain is consistent: each layer's `in_channels` equals the
+  previous layer's `out`, the last layer outputs `3*S*S`, and its activation
+  is `none`.
+- No two tensors overlap, `weights.file` must be a plain file name (no `../`
+  escape), and file sizes are capped before reading.
+
+These packs will eventually be downloaded from a server (M4), which is why
+the parser treats them as untrusted input.
+
+`tensor_bytes` gives the raw fp16 bytes (what the runtime uploads), and
+`tensor_f32` decodes them for tests and tools. `f16_to_f32` is a hand-written
+IEEE half-to-float conversion, so there is no extra dependency.
+
+### 4.2 The Python ↔ Rust conformance loop
+
+Python writes packs and Rust reads them, so the two must not drift apart.
+Two tests together catch any drift:
+
+1. `training/tests/test_export.py` re-exports `fixture_model()` and requires
+   the result to match `crates/pack/tests/fixtures/tiny/` **byte for byte**.
+   If the exporter changes, this fails until the fixture is regenerated.
+2. `crates/pack/tests/conformance.rs` loads that fixture, recomputes every
+   weight from the same formula, and checks the values. It then tampers with
+   the fixture in a dozen ways (a flipped byte, a bad offset, overlapping
+   tensors, an unknown field, a `../` path) and checks that each one is
+   rejected with the right error.
+
+When the format changes, update `export.py`, `crates/pack`, the fixture and
+`PACK_FORMAT.md` in the same commit.
+
+## 5. Rust workspace
+
+| Crate | Package | What it is |
+|---|---|---|
+| `crates/pack` | `xrender-pack` | The pack reader (above). Shared by the runtime and the registry. |
+| `crates/gpu` | `xrender-gpu` | D3D11/DXGI/capture wrappers. Empty until #10. |
+| `crates/runtime` | `xrender-runtime` | The player-side process. Prints a placeholder message. |
+| `crates/registry` | `xrender-registry` | The pack server. Placeholder. |
+
+Rules the build enforces:
+
+- **`unsafe` only in `crates/gpu`.** Every other crate has
+  `#![forbid(unsafe_code)]`. In `gpu`, every `unsafe` block needs a
+  `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks = deny`).
+  Talking to Direct3D means calling COM APIs, which is unavoidably unsafe,
+  so the unsafe code is kept in one small, reviewable place.
+- **Windows-only code is behind `#[cfg(windows)]`.** `xrender-gpu` compiles
+  to nothing on other platforms. On Linux the runtime's `main` prints
+  "Windows only" and exits 1. Windows-only dependencies go under
+  `[target.'cfg(windows)'.dependencies]`. This keeps `cargo check
+  --workspace` working on Linux.
+- The toolchain is pinned in `rust-toolchain.toml` (1.96.0, with rustfmt and
+  clippy). rustup installs it automatically inside the repo.
+- Warnings are errors in clippy (`-D warnings`).
+
+## 6. Scripts and environment
+
+### `scripts/check.ps1`
+
+Runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -D
+warnings` and `cargo test --workspace`, and stops at the first failure.
+Passing it is the bar for every change.
+
+### `training/requirements-torch.txt`
+
+**The one place** the torch version (2.15.0) and wheel index (`cu132`, the
+CUDA 13.2 build) are pinned. PyPI's Windows torch is CPU-only, so we install
+from PyTorch's own index. The setup scripts, the README and `gpu_check.py`
+all point here. `requirements.txt` holds everything else (numpy, pytest).
+
+### `scripts/setup.ps1` (Windows)
+
+`powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 [-CheckOnly] [-SkipTorch]`
+
+1. **Tools:** each step checks first and installs via winget only if
+   missing: Git; VS 2022 Build Tools with the C++ workload, found with
+   `vswhere` (Rust's MSVC linker and the Windows SDK); rustup plus the pinned
+   toolchain (`rustup toolchain install` reads `rust-toolchain.toml`); and
+   Python 3.12, found with `py -3.12`.
+   - It never elevates by itself. Build Tools need admin, so in a normal
+     shell that step fails and prints the command to run as Administrator.
+   - rustup is installed only once Build Tools exist. Otherwise its
+     installer tries to install Visual Studio by itself.
+   - After each install it reloads PATH from the registry, so later steps
+     in the same run can see the new tools.
+2. **Python env:** creates `.venv` with 3.12. It never deletes an existing
+   venv; a wrong-version or broken one is a FAIL with "delete it and
+   re-run". It then installs torch and checks the **full** version string
+   (`2.15.0+cu132`), because a CPU build also satisfies "torch==2.15.0".
+   Finally it installs `requirements.txt`.
+3. **Verify:** `gpu_check.py`, pytest and `check.ps1`.
+4. **Summary:** PASS/FAIL/SKIP per step, each with a fix. The exit code is 1
+   if anything failed. It is safe to re-run.
+
+`-CheckOnly` installs nothing (no winget, venv or pip). `-SkipTorch` leaves
+torch alone. The script is ASCII-only and avoids PowerShell 7-only syntax,
+so it runs in the Windows PowerShell 5.1 that ships with Windows.
+
+### `scripts/setup.sh` (Linux, optional)
+
+The same flow, smaller, and it never uses sudo (it prints `apt` commands
+instead). It installs torch's CUDA build if `nvidia-smi` reports driver 580
+or newer (CUDA 13.x needs it), and otherwise the CPU build of the same
+version. It installs rustup with the official installer if missing. On the
+Rust side it checks formatting, compiles the whole workspace (proving the
+cfg gating) and runs clippy and tests for `xrender-pack` and
+`xrender-registry` only.
+
+## 7. Tests: what each one proves
+
+| Test | Proves |
+|---|---|
+| `test_data.py` | Synthetic images are deterministic and in range, `make_lr` is a block mean, crops are pixel-aligned, and bad sizes are rejected. |
+| `test_model.py` | Output shape is right, an untrained model is exactly bicubic, the MAC formula is right, PSNR is right, and a short CPU training run beats bicubic. |
+| `test_export.py` | Pack offsets, alignment and values round-trip, and the exporter still produces the committed fixture byte for byte. |
+| `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
+| `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
+| `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
+
+## 8. Where to change what
+
+| I want to... | Change |
+|---|---|
+| Try a different model size | `--channels/--depth` flags; cost via `budget.py` |
+| Change the architecture | `model.py`, then the pack format (4 places, section 4.2), then later the shaders |
+| Bump torch | `training/requirements-torch.txt` only |
+| Add a Rust dependency | Ask first (CLAUDE.md). Windows-only ones go under `cfg(windows)` |
+| Add Windows/D3D code | `crates/gpu` (unsafe, RAII, `// SAFETY:`), used from `crates/runtime` |
+| Record a measurement or decision | `docs/DECISIONS.md` |
+
+## 9. What comes next
+
+- **M1:** the 1660 Ti timings (#6), then real Sekiro frames (capture tool #7,
+  legal check #8, training and a go/no-go gate #9).
+- **M2:** the Windows runtime. Capture the game window into a GPU texture
+  (WGC), run bicubic and then the network as HLSL compute shaders, and
+  present in our own window. See `ARCHITECTURE.md` and `ROADMAP.md`.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| LR / HR | Low resolution (the network's input) / high resolution (the target). |
+| Scale | HR size / LR size. 2x for now (DECISIONS #1 covers 1.5x). |
+| Bicubic | A fixed upscale formula: each output pixel is a weighted blend of a 4x4 input neighbourhood. |
+| Residual | The correction the network adds on top of bicubic. |
+| Convolution (conv) | Each output pixel is a learned weighted sum of a small neighbourhood (3x3) across all input channels. |
+| Channel | One number per pixel. RGB has 3; hidden layers have 16-32 "feature" channels. |
+| ReLU | `max(x, 0)`, the non-linearity between convs. |
+| Pixel shuffle | Turns `3*S*S` channels at LR into an SxS block of RGB pixels at HR. |
+| MAC | Multiply-accumulate (`a += w*x`), the unit of conv cost. GMAC = 10⁹, TMAC = 10¹². |
+| PSNR | Peak signal-to-noise ratio, in dB. Higher means closer to the target. |
+| fp32 / fp16 | 32-bit / 16-bit floats. fp16 is half the memory and twice as fast on Turing, but less precise. |
+| Anti-aliasing / SSAA | Smoothing jagged edges. SSAA renders bigger and averages down. |
+| Box filter | Downscale by plain averaging of each block. |
+| Compute capability | NVIDIA's GPU generation number. 7.5 is Turing (GTX 1660 Ti). |
+| VRAM | The GPU's own memory. |
+| HLSL / compute shader | Microsoft's GPU language / a GPU program that runs over a grid of threads (no triangles). |
+| WGC | Windows Graphics Capture: hands us a window's contents as a GPU texture. |
+| D3D11 / DXGI | Direct3D 11 (the GPU API Sekiro uses) / the Windows layer for GPUs, swap chains and VRAM info. |
