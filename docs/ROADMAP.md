@@ -6,7 +6,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 ## M0 Setup
 
 - [x] #1 Bootstrap repo and docs. Done when: the bootstrap commit is pushed.
-- [ ] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
+- [x] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
 
 ## M1 Prove the model
 
