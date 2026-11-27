@@ -1,8 +1,5 @@
-# Python 3.12. Install the CUDA build of torch FIRST (see README):
-#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
-# Then `pip install -r training/requirements.txt` sees torch is already
-# satisfied. Plain PyPI torch on Windows is CPU-only, and gpu_check.py flags it.
-torch==2.15.0
+# Python 3.12. torch is NOT listed here: install it first from
+# training/requirements-torch.txt (pinned version + CUDA wheel index).
 numpy>=2.0
 pillow>=11
 pytest>=8
