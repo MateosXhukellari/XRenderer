@@ -7,6 +7,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 
 - [x] #1 Bootstrap repo and docs. Done when: the bootstrap commit is pushed.
 - [x] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
+- [ ] #29 One-command setup scripts. Done when: on a clean Windows machine, one command installs and verifies everything needed for XRender.
 
 ## M1 Prove the model
 
