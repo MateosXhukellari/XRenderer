@@ -96,8 +96,9 @@ newer is present, and otherwise the CPU build of the same version.
 
 ## Layout
 
-See `CLAUDE.md` for the layout and the rules. See `docs/` for the architecture,
-roadmap, decisions, and pack format.
+Start with `docs/CODE_GUIDE.md`: what every part of the code does and why,
+with a glossary of the graphics terms. See `CLAUDE.md` for the rules, and
+`docs/` for the architecture, roadmap, decisions and pack format.
 
 ## License
 
