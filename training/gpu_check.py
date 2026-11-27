@@ -18,7 +18,7 @@ def main() -> int:
     if not torch.cuda.is_available():
         print(
             "\nNo usable CUDA device. If 'torch CUDA build' says none, reinstall with\n"
-            "  pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132\n"
+            "  pip install --force-reinstall -r training/requirements-torch.txt\n"
             "Otherwise update the NVIDIA driver (nvidia-smi shows the max CUDA version)."
         )
         return 1

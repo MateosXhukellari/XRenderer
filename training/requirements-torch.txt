@@ -1,0 +1,8 @@
+# The ONE place the torch version and wheel index are pinned.
+# scripts/setup.ps1, scripts/setup.sh and the README all install from this file:
+#   pip install -r training/requirements-torch.txt
+# The plain PyPI torch wheel on Windows is CPU-only, so this uses PyTorch's own
+# index. cu132 = CUDA 13.2 build; it supports Turing (sm_75, GTX 1660 Ti) and
+# needs an NVIDIA driver >= 580. Bump both lines together, deliberately.
+--index-url https://download.pytorch.org/whl/cu132
+torch==2.15.0
