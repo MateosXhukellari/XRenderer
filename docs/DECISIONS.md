@@ -106,3 +106,11 @@ and nothing is published from `data/` or `packs/`.
   1.96.0.
 - 2026-11-25: Training uses PyTorch 2.15 with CUDA 13.2 wheels (`cu132`).
   PyTorch's RELEASE.md lists Turing (sm_75) as supported in the cu132 builds.
+- 2026-11-27: **Docker is only for the registry and server-side training.**
+  The runtime is not dockerized: it needs native D3D11, Windows Graphics
+  Capture, the player's GPU and their desktop session, and containers can't
+  provide those. Dev setup on Windows is `scripts/setup.ps1` (winget + venv),
+  and on Linux `scripts/setup.sh`.
+- 2026-11-27: The torch version and wheel index are pinned in one file,
+  `training/requirements-torch.txt`. The setup scripts, the README and
+  `gpu_check.py` all point to it. `requirements.txt` no longer lists torch.
