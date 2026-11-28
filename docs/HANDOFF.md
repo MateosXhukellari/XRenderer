@@ -67,42 +67,37 @@ pack format v1 (#1-#5), setup scripts `scripts\setup.ps1`/`setup.sh` +
 loader + gate report (`training/xrender_train/pairs.py`, `gate.py`,
 `train --data`) for #9.
 
-Open PRs:
+Also on `main`: the capture tool (#7, PR #33), fixed after the first real
+run failed (#40). It saved an aligned 960x540 -> 1920x1080 Sekiro pair.
 
-| PR | Branch | State |
-|----|--------|-------|
-| #33 | `issue-7-capture` | `capture.py` (dxcam). Deps install and `--list` works, but a real capture with Sekiro **failed**. See below. |
-
-Other open issues: #38 (test more games, e.g. Phantom Blade Zero, compare
+No open PRs. Open issues: #9 (next), #38 (test more games, e.g. Phantom Blade Zero, compare
 against built-in FSR/XeSS; needs a per-game legal check; not in ROADMAP yet),
 then the M2-M5 issues #10-#27.
 
-## The capture problem (#33) — do this first
+## Capturing on this machine (solved in #40)
 
-The owner couldn't run the tool while Sekiro was open and got errors from
-`capture.py`. **The error text was never captured: reproduce it first.**
-Likely causes:
+Capture works: start the session once, stay in the game, press F9 at 960x540,
+then F9 at 1920x1080, and the scene is saved. The full guide is in
+`docs/DATASET.md`. Machine quirks found the hard way:
 
-1. The flow needs alt-tabbing to the terminal and pressing Enter between the
-   two shots, which works badly with a fullscreen game.
-2. In Windowed mode a 1920x1080 window plus its title bar can't fit on a
-   1920x1080 screen, so the HR region goes off-screen. Use **Fullscreen**.
-3. Changing the fullscreen resolution changes the display mode, which can
-   break DXGI Desktop Duplication (`ACCESS_LOST`). The dxcam camera may need
-   to be recreated after each mode change.
+- **sekiro.exe runs as administrator** (it has the `RUNASADMIN`
+  compatibility flag). Windows hides key input aimed at an elevated window
+  from normal programs, so the owner starts the capture tool from an **admin
+  PowerShell**. Claude's shell isn't elevated, so it can't run captures
+  itself. The owner chose this over removing the flag. The M2 runtime will
+  hit the same thing if it reads hotkeys.
+- **960x540 is a custom NVIDIA resolution.** The panel has no exact 2x pair
+  by itself. Sekiro lists it only after a restart.
+- Exclusive fullscreen minimizes on focus loss, so don't alt-tab mid-scene.
+- `gh` is installed but not on the PATH of older shells; use
+  `C:\Program Files\GitHub CLI\gh.exe`.
+- Setup for captures: HDR off, overlays closed (Steam, Discord, GeForce).
 
-Proposed fix (not approved yet, so ask first and open a new issue): a **hotkey
-mode**. Start `capture.py` once, play, press **F9** at 960x540 (beep, LR
-saved), switch to 1920x1080 in the game menu without moving the camera,
-press **F9** again (beep, pair checked and saved). No alt-tab. Use only the
-stdlib (`ctypes` `GetAsyncKeyState`/`RegisterHotKey`, `winsound`), so no new deps.
-
-Sekiro setup for captures: HDR off, overlays closed (Steam, Discord, GeForce).
-Current command:
+Session command (admin PowerShell; the log goes to the gitignored `data\`):
 
 ```powershell
 cd C:\Users\Mateos\XRenderer\training
-..\.venv\Scripts\python -m xrender_train.capture --out ..\data\sekiro --slug test-1 --settings "High, motion blur off" --note "first test"
+..\.venv\Scripts\python.exe -u -m xrender_train.capture --out ..\data\sekiro --slug ashina --settings "High, motion blur off" --note "Ashina, mixed views" 2>&1 | Tee-Object -Append C:\Users\Mateos\XRenderer\data\capture-session.log
 ```
 
 Legal (#8) is decided: **option A, private only** (DECISIONS, "Decided").
@@ -110,13 +105,11 @@ The owner may release XRender later; choose between B, C and D before M4.
 
 ## Next steps
 
-1. Reproduce and fix the capture failure on #33 (hotkey mode if approved).
-2. Rebase #33 on main, add a `capture.py` section to `docs/CODE_GUIDE.md`,
-   and merge #33 once capture works and the owner says so.
-3. #9: capture a few dozen varied scenes, run
-   `python -m xrender_train.train --data ..\data\sekiro`, and read the gate
+1. #9: the owner captures a few dozen varied scenes (no snow, rain or
+   particles; HUD off if possible). Then run
+   `python -m xrender_train.train --data ..\data\sekiro` and read the gate
    report. An FSR 1 comparison isn't built yet, so ask whether to port it.
-4. Then M2: #10, the one-day Rust spike (WGC capture + borderless present).
+2. Then M2: #10, the one-day Rust spike (WGC capture + borderless present).
 
 ## Useful commands
 
