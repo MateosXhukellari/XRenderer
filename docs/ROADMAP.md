@@ -13,7 +13,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 - [x] #3 Data sampling with synthetic data. Done when: it produces paired crops and a unit test passes.
 - [x] #4 Tiny residual upscaler and training loop. Done when: it reports PSNR against bicubic and beats it on synthetic data.
 - [x] #5 Pack format v1. Done when: Python exports a pack, the xrender-pack crate parses and verifies it, a conformance test passes, and docs/PACK_FORMAT.md is complete.
-- [ ] #6 Compute budget report. Done when: it prints MACs per frame at 720p input and the PyTorch timing on the 1660 Ti.
+- [x] #6 Compute budget report. Done when: it prints MACs per frame at 720p input and the PyTorch timing on the 1660 Ti.
 - [ ] #7 Dataset capture tool and guide (on Windows). Done when: it saves paired screenshots of Sekiro at two resolutions from static scenes.
 - [ ] #8 Legal check on training from game frames and distributing packs. Done when: findings and a decision are in docs/DECISIONS.md.
 - [ ] #9 Train on real Sekiro frames. Done when: a gate report compares the result with bicubic and FSR 1, and the decision to continue or stop is recorded.
