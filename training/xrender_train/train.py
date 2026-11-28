@@ -1,8 +1,12 @@
-"""Train the tiny residual upscaler on synthetic data and report PSNR vs bicubic.
+"""Train the tiny residual upscaler and report PSNR vs bicubic.
 
 Usage (from training/):
-    python -m xrender_train.train                   # defaults, runs on CUDA if available
+    python -m xrender_train.train                   # synthetic data, CUDA if available
     python -m xrender_train.train --steps 300 --device cpu
+    python -m xrender_train.train --data ../data/sekiro --save runs/m.pt   # real pairs (#9)
+
+With --data, scenes are split into train and validation by whole scene, and a
+gate report (per-scene PSNR vs bicubic) is printed at the end.
 
 Always trains in fp32: GTX 16xx cards have known fp16 problems in PyTorch.
 """
@@ -17,7 +21,9 @@ import torch
 import torch.nn.functional as F
 
 from .data import SyntheticPairs
+from .gate import load_checked, report, score_scenes
 from .metrics import psnr
+from .pairs import RealPairs, split_scenes
 from .model import ResidualUpscaler, bicubic
 
 
@@ -36,6 +42,8 @@ class TrainConfig:
     seed: int = 0
     device: str = "auto"
     log_every: int = 200
+    data: str = ""  # folder of real scene folders; empty = synthetic data
+    val_fraction: float = 0.2  # share of real scenes held out for validation
 
 
 @dataclass
@@ -44,6 +52,7 @@ class TrainResult:
     psnr_bicubic: float
     psnr_model: float
     seconds: float
+    report: str = ""  # gate report (Markdown), real data only
 
 
 def pick_device(name: str) -> torch.device:
@@ -69,11 +78,26 @@ def evaluate(model: ResidualUpscaler, val: SyntheticPairs, device: torch.device)
 def train(cfg: TrainConfig, log=print) -> TrainResult:
     torch.manual_seed(cfg.seed)
     device = pick_device(cfg.device)
-    train_set = SyntheticPairs(cfg.train_images, cfg.hr_size, cfg.scale, seed=cfg.seed)
-    # Different seed range, so the validation images are never trained on.
-    val_set = SyntheticPairs(cfg.val_images, cfg.hr_size, cfg.scale, seed=cfg.seed + 10_000)
+    if cfg.data:
+        train_scenes, val_scenes = split_scenes(load_checked(Path(cfg.data), log=log), cfg.val_fraction, cfg.seed)
+        train_set = RealPairs(train_scenes, seed=cfg.seed)
+        scale = train_set.scale
+        log(f"real data: {len(train_scenes)} train scenes, {len(val_scenes)} validation scenes, scale {scale}")
 
-    model = ResidualUpscaler(cfg.scale, cfg.channels, cfg.depth).to(device, torch.float32)
+        def validate(m: ResidualUpscaler) -> tuple[float, float]:
+            scores = score_scenes(m, val_scenes, device)
+            n = len(scores)
+            return sum(x.psnr_bicubic for x in scores) / n, sum(x.psnr_model for x in scores) / n
+    else:
+        train_set = SyntheticPairs(cfg.train_images, cfg.hr_size, cfg.scale, seed=cfg.seed)
+        # Different seed range, so the validation images are never trained on.
+        val_set = SyntheticPairs(cfg.val_images, cfg.hr_size, cfg.scale, seed=cfg.seed + 10_000)
+        scale = cfg.scale
+
+        def validate(m: ResidualUpscaler) -> tuple[float, float]:
+            return evaluate(m, val_set, device)
+
+    model = ResidualUpscaler(scale, cfg.channels, cfg.depth).to(device, torch.float32)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.steps)
 
@@ -89,11 +113,16 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
         opt.step()
         sched.step()
         if step % cfg.log_every == 0 or step == cfg.steps:
-            pb, pm = evaluate(model, val_set, device)
+            pb, pm = validate(model)
             log(f"step {step:5d}  loss {loss.item():.4f}  val PSNR bicubic {pb:.2f} dB  model {pm:.2f} dB")
 
-    pb, pm = evaluate(model, val_set, device)
-    return TrainResult(model.cpu(), pb, pm, time.perf_counter() - t0)
+    pb, pm = validate(model)
+    seconds = time.perf_counter() - t0
+    gate = ""
+    if cfg.data:
+        title = f"{cfg.channels}x{cfg.depth}, {cfg.steps} steps, {len(val_scenes)} validation scenes"
+        gate = report(score_scenes(model, val_scenes, device), title)
+    return TrainResult(model.cpu(), pb, pm, seconds, gate)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     gain = r.psnr_model - r.psnr_bicubic
     print(f"\nRESULT  bicubic {r.psnr_bicubic:.2f} dB  model {r.psnr_model:.2f} dB  "
           f"gain {gain:+.2f} dB  ({r.seconds:.0f} s)")
+    if r.report:
+        print("\n" + r.report)
     if args.save:
         args.save.parent.mkdir(parents=True, exist_ok=True)
         torch.save(r.model.state_dict(), args.save)
@@ -117,7 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.export:
         from .export import export_pack
 
-        export_pack(r.model, args.export, name="synthetic-2x", game="synthetic")
+        game = Path(cfg.data).name if cfg.data else "synthetic"
+        export_pack(r.model, args.export, name=f"{game}-{r.model.scale}x", game=game)
         print(f"exported pack to {args.export}")
     return 0 if gain > 0 else 1
 
