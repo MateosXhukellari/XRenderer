@@ -7,7 +7,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 
 - [x] #1 Bootstrap repo and docs. Done when: the bootstrap commit is pushed.
 - [x] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
-- [ ] #29 One-command setup scripts. Done when: on a clean Windows machine, one command installs and verifies everything needed for XRender.
+- [x] #29 One-command setup scripts. Done when: on a clean Windows machine, one command installs and verifies everything needed for XRender.
 
 ## M1 Prove the model
 
@@ -15,8 +15,8 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 - [x] #4 Tiny residual upscaler and training loop. Done when: it reports PSNR against bicubic and beats it on synthetic data.
 - [x] #5 Pack format v1. Done when: Python exports a pack, the xrender-pack crate parses and verifies it, a conformance test passes, and docs/PACK_FORMAT.md is complete.
 - [x] #6 Compute budget report. Done when: it prints MACs per frame at 720p input and the PyTorch timing on the 1660 Ti.
-- [ ] #7 Dataset capture tool and guide (on Windows). Done when: it saves paired screenshots of Sekiro at two resolutions from static scenes.
-- [ ] #8 Legal check on training from game frames and distributing packs. Done when: findings and a decision are in docs/DECISIONS.md.
+- [x] #7 Dataset capture tool and guide (on Windows). Done when: it saves paired screenshots of Sekiro at two resolutions from static scenes.
+- [x] #8 Legal check on training from game frames and distributing packs. Done when: findings and a decision are in docs/DECISIONS.md.
 - [ ] #9 Train on real Sekiro frames. Done when: a gate report compares the result with bicubic and FSR 1, and the decision to continue or stop is recorded.
 
 ## M2 Windows runtime
