@@ -93,12 +93,6 @@ debugging work, iteration speed, and how hard the borderless window and frame
 pacing turn out to be. The pack format and shaders stay language-neutral
 either way.
 
-### 5. Legal: distributing packs trained on game frames
-The weights are derived from copyrighted game output. Questions: whether
-distributing them is permitted, and what the game EULA/ToS says about
-third-party overlays and capture. Until this is answered, packs stay private
-and nothing is published from `data/` or `packs/`.
-
 ## Decided
 
 - 2026-11-25: The license is **MIT OR Apache-2.0** (dual).
@@ -114,3 +108,79 @@ and nothing is published from `data/` or `packs/`.
 - 2026-11-27: The torch version and wheel index are pinned in one file,
   `training/requirements-torch.txt`. The setup scripts, the README and
   `gpu_check.py` all point to it. `requirements.txt` no longer lists torch.
+- 2026-11-28: **Legal (#8): option A, private only.** Frames are captured
+  and packs are trained and used on the owner's own machines. Nothing from
+  `data/` or `packs/` is published, and no game logos or art are used. Reason:
+  capturing and training privately fits the license's personal-use grant,
+  and nothing before M4 needs distribution. The owner may release XRender
+  later: before any public release (M4 registry #21/#22, M5 beta) choose
+  between B, C and D below. Each new game needs its own license check (#38).
+
+### Legal findings (#8)
+
+The weights are derived from copyrighted game output. Questions: whether
+distributing them is permitted, and what the game EULA/ToS says about
+third-party overlays and capture. Until this is answered, packs stay private
+and nothing is published from `data/` or `packs/`.
+
+**Findings (draft for #8, 2026-11-28. Not legal advice. The decision is the
+owner's.)**
+
+Source: Activision's *Software License and Service Agreement*, version of
+September 2, 2025 (activision.com/legal/software-terms-of-use). Activision
+publishes Sekiro outside Japan. Gap: Sekiro's own EULA page on Steam
+(app 814380) failed to load, so check that the agreement shown at first
+launch (or on the Steam store page) is this one.
+
+What the agreement says:
+
+- **§2 License:** one copy, "solely for your personal use". All rights not
+  granted are reserved.
+- **§3.A(1):** you may not "exploit the Program commercially".
+- **§3.A(7):** no reverse engineering, modifying, decompiling, or "create
+  derivative works of the software and other proprietary technology in the
+  Program". XRender doesn't touch game files or memory (a non-goal), so the
+  capture tool and the external-capture runtime are outside this clause. The
+  **later DX11 hook mode** (not on the roadmap yet) would run code inside
+  the game process, which is much closer to "modify". Re-check before
+  building it.
+- **§3.A(8):** no "unauthorized software programs to gain advantage in any
+  offline, online or multiplayer game modes, including ... cheats, automation
+  software (bots), ... hacks, mods". An upscaler gives no gameplay advantage,
+  and Sekiro is single-player, but "mods" is in the list and the wording is
+  broad. **§3.G** lets the game watch for such programs. Low risk for an
+  external capture tool, but not zero.
+- **§4 Ownership:** all rights in the Program belong to Activision or its
+  licensors (FromSoftware). Rendered frames show their copyrighted art.
+- **Not mentioned anywhere:** screenshots, video capture, streaming, data
+  mining, scraping, machine learning or AI training. The agreement neither
+  allows nor forbids them, so copyright law decides.
+
+What this means for XRender:
+
+1. **Capturing frames and training on them privately** (what #7 and #9 do)
+   fits personal use. Frames stay in `data/`, never committed or shared.
+   Risk: low.
+2. **Distributing packs trained on Sekiro frames** (M4 registry, M5 beta) is
+   the open question. The weights are a small set of numbers learned from
+   copyrighted images. Whether that makes them a copy or a derivative work is
+   unsettled law and depends on the country (US fair use is decided case by
+   case; the EU has a text-and-data-mining exception that rightsholders can
+   opt out of). §3.A(1) adds risk if the project is ever commercial.
+3. **Branding:** don't use Sekiro/Activision/FromSoftware logos or art in packs
+   or the app. Naming the game a pack is for is a separate question from
+   using their artwork.
+
+Options:
+
+- **A. Private only (current rule).** Packs are trained and used on our own
+  machines and never distributed. No risk added. Blocks public Sekiro packs.
+- **B. Distribute weights, non-commercially**, never frames, with a notice
+  and a takedown process. Get advice from a lawyer first.
+- **C. Ask the rightsholders** (Activision / FromSoftware) for permission.
+- **D. Players train their own packs**: ship the capture and training tools,
+  not Sekiro weights. Avoids distributing anything derived from the game, but
+  changes the server-trains-packs model in ARCHITECTURE.
+
+Decided 2026-11-28: **A** (see the entry above). Choose between B, C and D
+before any public release (M4, #21, #22).

@@ -72,7 +72,6 @@ Open PRs:
 | PR | Branch | State |
 |----|--------|-------|
 | #33 | `issue-7-capture` | `capture.py` (dxcam). Deps install and `--list` works, but a real capture with Sekiro **failed**. See below. |
-| #34 | `issue-8-legal-findings` (draft) | Legal findings, options A-D in DECISIONS 5. Suggested A (keep private) through M3. **Waiting on the owner's decision.** |
 
 Other open issues: #38 (test more games, e.g. Phantom Blade Zero, compare
 against built-in FSR/XeSS; needs a per-game legal check; not in ROADMAP yet),
@@ -106,17 +105,18 @@ cd C:\Users\Mateos\XRenderer\training
 ..\.venv\Scripts\python -m xrender_train.capture --out ..\data\sekiro --slug test-1 --settings "High, motion blur off" --note "first test"
 ```
 
+Legal (#8) is decided: **option A, private only** (DECISIONS, "Decided").
+The owner may release XRender later; choose between B, C and D before M4.
+
 ## Next steps
 
 1. Reproduce and fix the capture failure on #33 (hotkey mode if approved).
 2. Rebase #33 on main, add a `capture.py` section to `docs/CODE_GUIDE.md`,
    and merge #33 once capture works and the owner says so.
-3. Get the owner's A-D decision on #8, move it to "Decided" in DECISIONS 5,
-   and close #8.
-4. #9: capture a few dozen varied scenes, run
+3. #9: capture a few dozen varied scenes, run
    `python -m xrender_train.train --data ..\data\sekiro`, and read the gate
    report. An FSR 1 comparison isn't built yet, so ask whether to port it.
-5. Then M2: #10, the one-day Rust spike (WGC capture + borderless present).
+4. Then M2: #10, the one-day Rust spike (WGC capture + borderless present).
 
 ## Useful commands
 
