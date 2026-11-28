@@ -93,6 +93,29 @@ debugging work, iteration speed, and how hard the borderless window and frame
 pacing turn out to be. The pack format and shaders stay language-neutral
 either way.
 
+**Spike findings (#10), 2026-11-28, GTX 1660 Ti, Windows 10 19045:**
+
+- It works: WGC capture of a window into a D3D11 texture, shown in our own
+  window through a flip-model swap chain. Notepad (1424x740) ran at a steady
+  60 fps for 7 s. CPU time in copy+Present was 0.12-0.19 ms avg and 0.82 ms
+  max (not GPU cost; GPU timestamps come with #15).
+- COM ergonomics in the `windows` crate (0.62.2): good. Interfaces are RAII
+  (`Release` on drop), `.cast()` replaces QueryInterface, and errors are
+  `Result`s with the HRESULT and its message. The whole spike is about 690
+  lines with comments and tests, and compiled on the first try. WinRT (WGC) and Win32 (D3D11, DXGI)
+  mix without glue code.
+- Unsafe stays contained: every `unsafe` block is in `crates/gpu` with a
+  `// SAFETY:` comment, and the runtime is `#![forbid(unsafe_code)]`.
+- Iteration speed: an incremental debug build of gpu + runtime takes about
+  13 s; check.ps1 (fmt, clippy -D warnings, tests) passes.
+- Debug layer: not installed on this machine (`0x887A002D`, the *Graphics
+  Tools* optional feature). The code falls back to a normal device. With
+  the layer installed, live objects are reported at shutdown, in the
+  debugger output.
+- Not covered by the spike: a borderless output window and frame pacing
+  (#12), and capturing Sekiro itself. Sekiro runs elevated, so the runtime
+  likely has to run as admin too (as the capture tool does, #40).
+
 ## Decided
 
 - 2026-11-25: The license is **MIT OR Apache-2.0** (dual).
