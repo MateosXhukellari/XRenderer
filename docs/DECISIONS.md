@@ -93,7 +93,31 @@ debugging work, iteration speed, and how hard the borderless window and frame
 pacing turn out to be. The pack format and shaders stay language-neutral
 either way.
 
-### 5. Legal: distributing packs trained on game frames
+## Decided
+
+- 2026-11-25: The license is **MIT OR Apache-2.0** (dual).
+- 2026-11-25: Crates are named `xrender-*`. The toolchain is pinned to Rust
+  1.96.0.
+- 2026-11-25: Training uses PyTorch 2.15 with CUDA 13.2 wheels (`cu132`).
+  PyTorch's RELEASE.md lists Turing (sm_75) as supported in the cu132 builds.
+- 2026-11-27: **Docker is only for the registry and server-side training.**
+  The runtime is not dockerized: it needs native D3D11, Windows Graphics
+  Capture, the player's GPU and their desktop session, and containers can't
+  provide those. Dev setup on Windows is `scripts/setup.ps1` (winget + venv),
+  and on Linux `scripts/setup.sh`.
+- 2026-11-27: The torch version and wheel index are pinned in one file,
+  `training/requirements-torch.txt`. The setup scripts, the README and
+  `gpu_check.py` all point to it. `requirements.txt` no longer lists torch.
+- 2026-11-28: **Legal (#8): option A, private only.** Frames are captured
+  and packs are trained and used on the owner's own machines. Nothing from
+  `data/` or `packs/` is published, and no game logos or art are used. Reason:
+  capturing and training privately fits the license's personal-use grant,
+  and nothing before M4 needs distribution. The owner may release XRender
+  later: before any public release (M4 registry #21/#22, M5 beta) choose
+  between B, C and D below. Each new game needs its own license check (#38).
+
+### Legal findings (#8)
+
 The weights are derived from copyrighted game output. Questions: whether
 distributing them is permitted, and what the game EULA/ToS says about
 third-party overlays and capture. Until this is answered, packs stay private
@@ -158,21 +182,5 @@ Options:
   not Sekiro weights. Avoids distributing anything derived from the game, but
   changes the server-trains-packs model in ARCHITECTURE.
 
-Suggested: **A for M1-M3**. It already holds and nothing in M1-M3 needs
-distribution. Decide between B, C and D before M4 (#21, #22).
-
-## Decided
-
-- 2026-11-25: The license is **MIT OR Apache-2.0** (dual).
-- 2026-11-25: Crates are named `xrender-*`. The toolchain is pinned to Rust
-  1.96.0.
-- 2026-11-25: Training uses PyTorch 2.15 with CUDA 13.2 wheels (`cu132`).
-  PyTorch's RELEASE.md lists Turing (sm_75) as supported in the cu132 builds.
-- 2026-11-27: **Docker is only for the registry and server-side training.**
-  The runtime is not dockerized: it needs native D3D11, Windows Graphics
-  Capture, the player's GPU and their desktop session, and containers can't
-  provide those. Dev setup on Windows is `scripts/setup.ps1` (winget + venv),
-  and on Linux `scripts/setup.sh`.
-- 2026-11-27: The torch version and wheel index are pinned in one file,
-  `training/requirements-torch.txt`. The setup scripts, the README and
-  `gpu_check.py` all point to it. `requirements.txt` no longer lists torch.
+Decided 2026-11-28: **A** (see the entry above). Choose between B, C and D
+before any public release (M4, #21, #22).
