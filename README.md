@@ -27,7 +27,7 @@ First target: Sekiro: Shadows Die Twice (DX11) on a GTX 1660 Ti.
 ```powershell
 git clone <repo-url> XRender   # placeholder
 cd XRender
-.\scripts\check.ps1            # fmt check + clippy (-D warnings) + tests
+.\scripts\check.ps1            # fmt check + clippy (-D warnings) + tests (CI runs the same, see .github/workflows/ci.yml)
 ```
 
 ### 3. Python training environment

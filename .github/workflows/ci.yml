@@ -1,0 +1,73 @@
+# CI (#23): the same checks as scripts/check.ps1, plus the training tests.
+# No GPU here (GitHub runners have none): GPU timing and capture stay manual.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A new push to the same branch cancels the run still going (saves minutes).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is where the runtime and gpu crates really live (D3D11/WGC).
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup is preinstalled; this installs the pinned rust-toolchain.toml.
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
+  python:
+    name: Training tests (CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: training/requirements*.txt
+
+      # CPU torch (much smaller than CUDA), same version as the repo's pin.
+      - name: Install torch (CPU)
+        run: |
+          pin="$(grep -hE '^torch==' training/requirements*.txt | head -1)"
+          echo "installing $pin"
+          pip install "$pin" --index-url https://download.pytorch.org/whl/cpu
+      - name: Install requirements
+        run: pip install -r training/requirements.txt
+
+      - name: pytest
+        working-directory: training
+        run: python -m pytest -q

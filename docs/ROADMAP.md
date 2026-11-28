@@ -39,7 +39,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 
 - [ ] #21 Registry service with tests and Docker compose. Done when: it lists and serves packs and tests pass.
 - [ ] #22 Pack download and verification in the client. Done when: it downloads, checks sha256 and caches packs.
-- [ ] #23 CI. Done when: cargo fmt/clippy/test run for Rust, pytest for training, and the runtime builds on a Windows runner.
+- [x] #23 CI. (Pulled forward from M4.) Done when: cargo fmt/clippy/test run for Rust, pytest for training, and the runtime builds on a Windows runner.
 - [ ] #24 Tauri settings app. Done when: it toggles the upscaler, picks a pack, shows live stats, and closing it does not affect the running upscaler.
 
 ## M5 Beta
