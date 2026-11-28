@@ -76,6 +76,7 @@ python -m xrender_train.train                             # synthetic data, prin
 python -m xrender_train.train --export ..\packs\synthetic-2x   # also writes a model pack
 python -m xrender_train.budget                            # MACs + forward time per 720p frame (#6)
 python -m xrender_train.train --data ..\data\sekiro --save runs\m.pt  # real pairs + gate report (#9, docs/DATASET.md)
+python -m xrender_train.capture --out ..\data\sekiro --slug my-scene  # Windows: capture one LR/HR pair (#7)
 ```
 
 Run (placeholder): `cargo run -p xrender-runtime` prints "not implemented yet".

@@ -2,4 +2,8 @@
 # training/requirements-torch.txt (pinned version + CUDA wheel index).
 numpy>=2.0
 pillow>=11
+# Windows-only screen capture for the dataset tool (#7). Pinned to the 2022
+# release: newer ones (2026) changed build provenance on PyPI. It also pulls
+# in comtypes and opencv-python.
+dxcam==0.0.5; sys_platform == "win32"
 pytest>=8
