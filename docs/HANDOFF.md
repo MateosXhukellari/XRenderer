@@ -34,7 +34,7 @@ Windows Graphics Capture, HLSL/DXC, and PyTorch with CUDA (setup verified).
   Claude Code" line in PRs.** (Asked 2026-11-25.) Older commits keep theirs.
 - Closing issues that are fully finished via "Closes #N" is fine.
 - Don't change the issue/roadmap wording without asking. It's the owner's.
-- Keep `docs/CODE_GUIDE.md` (on #30) in sync with code changes.
+- Keep `docs/CODE_GUIDE.md` in sync with code changes.
 
 ## Choices already approved
 
@@ -42,8 +42,7 @@ Windows Graphics Capture, HLSL/DXC, and PyTorch with CUDA (setup verified).
 - Deps: serde, serde_json, sha2 (xrender-pack); pytest; Pillow; dxcam==0.0.5
   (newer releases changed their PyPI provenance; it pulls in comtypes and
   opencv-python).
-- PyTorch 2.15.0 with the cu132 wheel (pin in `training/requirements-torch.txt`
-  on #30). Train in fp32.
+- PyTorch 2.15.0 with the cu132 wheel (pin in `training/requirements-torch.txt`). Train in fp32.
 - Prototype scale is 2x. Resolution pair is 960x540 -> 1920x1080. DECISIONS #1
   (1.5x vs 2x) stays open until #18.
 - Dataset layout is one folder per scene: `data/<game>/NNNN-slug/{lr.png,hr.png,scene.json}`
@@ -63,7 +62,8 @@ Real Sekiro frames (#9) will show whether the small model is good enough.
 ## Status (2026-11-28)
 
 On `main`: bootstrap, Windows env, synthetic data, tiny residual upscaler,
-pack format v1 (#1-#5), budget report + table (#6), CI (#23, #36), real pairs
+pack format v1 (#1-#5), setup scripts `scripts\setup.ps1`/`setup.sh` +
+`docs/CODE_GUIDE.md` (#29/#30, all 10 checks PASS on Windows), budget report + table (#6), CI (#23, #36), real pairs
 loader + gate report (`training/xrender_train/pairs.py`, `gate.py`,
 `train --data`) for #9.
 
@@ -71,7 +71,6 @@ Open PRs:
 
 | PR | Branch | State |
 |----|--------|-------|
-| #30 | `issue-29-setup-scripts` | **Tested on Windows: all 10 checks PASS, "Setup OK".** Ready to merge when the owner says so. |
 | #33 | `issue-7-capture` | `capture.py` (dxcam). Deps install and `--list` works, but a real capture with Sekiro **failed**. See below. |
 | #34 | `issue-8-legal-findings` (draft) | Legal findings, options A-D in DECISIONS 5. Suggested A (keep private) through M3. **Waiting on the owner's decision.** |
 
@@ -110,8 +109,8 @@ cd C:\Users\Mateos\XRenderer\training
 ## Next steps
 
 1. Reproduce and fix the capture failure on #33 (hotkey mode if approved).
-2. Merge #30 and then #33 when the owner says so. After #30 is in, add a
-   `capture.py` section to `docs/CODE_GUIDE.md`. Rebase the other PRs on main.
+2. Rebase #33 on main, add a `capture.py` section to `docs/CODE_GUIDE.md`,
+   and merge #33 once capture works and the owner says so.
 3. Get the owner's A-D decision on #8, move it to "Decided" in DECISIONS 5,
    and close #8.
 4. #9: capture a few dozen varied scenes, run
