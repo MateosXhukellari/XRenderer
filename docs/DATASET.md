@@ -70,48 +70,68 @@ default), so the model is never scored on a view it trained on.
 
 ## Capturing a scene (Windows, #7)
 
-`python -m xrender_train.capture` takes both shots of one scene and saves the
-folder. It uses DXGI Desktop Duplication through `dxcam` (pinned to 0.0.5, see
-`training/requirements.txt`). The GPU hands over a copy of the finished
-desktop image, so windowed, borderless and exclusive fullscreen all work.
-Only the game window's client area is kept.
+`python -m xrender_train.capture` runs a capture session: you stay in the game
+and press **F9** for each shot. It uses DXGI Desktop Duplication through
+`dxcam` (pinned to 0.0.5, see `training/requirements.txt`). The GPU hands over
+a copy of the finished desktop image, so windowed, borderless and exclusive
+fullscreen all work. Only the game window's client area is kept.
 
 Before the first session:
 
 1. In Windows, turn **HDR off** and close overlays that draw over the game
    (Steam, GeForce Experience, Discord), so they don't end up in the shots.
-2. Run `python -m xrender_train.capture --list` from `training\`. It lists GPUs
+2. **Make sure the game offers 960x540.** A game in exclusive fullscreen
+   only lists the display modes the screen reports, and many 1080p laptop
+   panels have no 960x540 (the test laptop had no exact 2x pair at all). Add it
+   in NVIDIA Control Panel: *Display > Change resolution > Customize >
+   Enable resolutions not exposed by the display > Create Custom
+   Resolution*, 960 x 540, 60 Hz. Then restart the game; it reads the list at
+   startup.
+3. Use **Fullscreen**. In Windowed mode a 1920x1080 window plus its title bar
+   doesn't fit on a 1920x1080 screen, and borderless modes often lock the
+   resolution to the desktop size.
+4. **If the game runs as administrator, run the capture tool as
+   administrator too.** Windows hides keyboard input aimed at an elevated
+   window from non-elevated programs, so F9 does nothing. On the test machine
+   `sekiro.exe` has the "Run this program as an administrator" compatibility
+   flag, so the tool is started from an admin PowerShell.
+5. Run `python -m xrender_train.capture --list` from `training\`. It lists GPUs
    and monitors. On a laptop with two GPUs, the built-in screen may belong to
    the integrated GPU. If capture fails or returns black, pick the device that
    shows your monitor with `--device N`.
-3. In Sekiro, pick the graphics settings you'll use for every scene (for
+6. In Sekiro, pick the graphics settings you'll use for every scene (for
    example the High preset) and **turn off motion blur and the HUD** if the
    game's options allow it. Write them down; they go in `--settings`.
-4. Check that both 960x540 and 1920x1080 are in Sekiro's resolution list for
-   the window mode you use. Borderless modes often lock the resolution to the
-   desktop size; use windowed or fullscreen if so.
 
-For each scene:
+Start a session (from an admin PowerShell if the game is elevated):
 
 ```
 cd training
-..\.venv\Scripts\python -m xrender_train.capture --out ..\data\sekiro --slug ashina-gate `
-    --settings "High, motion blur off, HUD off" --note "castle gate, overcast"
+..\.venv\Scripts\python -m xrender_train.capture --out ..\data\sekiro --slug ashina `
+    --settings "High, motion blur off, HUD off" --note "Ashina castle area"
 ```
 
-1. Set the game to **960x540** and frame a view. Pick still scenes: no moving
-   enemies, little wind, water or particles, because anything that moves
-   between the two shots counts as an error.
-2. Press Enter in the console and switch to the game. It captures after a
-   5-second countdown (`--delay`).
-3. Change the resolution to **1920x1080** in the game menu **without touching
-   the camera**, press Enter, and switch back.
-4. The tool checks the sizes and the alignment. If the camera moved, it saves
-   nothing and tells you to take both shots again.
+Then, for each scene, without leaving the game:
 
-Scenes are numbered automatically (`0001-ashina-gate`, `0002-...`). Aim for
-variety (indoor/outdoor, foliage, stone, characters, night/day) over many
-near-identical views.
+1. Set the game to **960x540**, frame a still view, close the menu, and press
+   **F9**. One high beep means the LR shot was taken.
+2. Set the game to **1920x1080** in the menu **without touching the camera**,
+   close the menu, and press **F9**. The tool checks the sizes and the
+   alignment, saves the scene, and beeps once (high).
+3. Two low beeps mean nothing was taken: the window was minimized, still at
+   the wrong size, or the camera moved. The console says which. Fix it and
+   press F9 again. A moved camera restarts the scene at step 1.
+4. **F10** throws away the LR shot and starts the scene over.
+
+Press Ctrl+C in the console when you're done (or pass `--scenes N`). Don't
+alt-tab during a scene: exclusive fullscreen minimizes the game when it loses
+focus.
+
+Pick still scenes: no moving enemies, little wind or water, and **no falling
+snow, rain or other particles**. Anything that moves between the two shots
+is noise the model can't learn. Scenes are numbered automatically
+(`0001-ashina`, `0002-ashina`, ...). Aim for variety (indoor/outdoor, foliage,
+stone, characters, night/day) over many near-identical views.
 
 ## Training and the gate report
 
