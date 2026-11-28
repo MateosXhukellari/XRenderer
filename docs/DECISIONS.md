@@ -117,7 +117,7 @@ What the agreement says:
   derivative works of the software and other proprietary technology in the
   Program". XRender doesn't touch game files or memory (a non-goal), so the
   capture tool and the external-capture runtime are outside this clause. The
-  **later DX11 hook mode** (#11 onward, "much later") would run code inside
+  **later DX11 hook mode** (not on the roadmap yet) would run code inside
   the game process, which is much closer to "modify". Re-check before
   building it.
 - **§3.A(8):** no "unauthorized software programs to gain advantage in any
