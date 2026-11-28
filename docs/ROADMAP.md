@@ -7,6 +7,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 
 - [x] #1 Bootstrap repo and docs. Done when: the bootstrap commit is pushed.
 - [x] #2 Verify the Windows dev environment. Done when: check.ps1 passes and gpu_check.py shows the GTX 1660 Ti with CUDA on Windows.
+- [ ] #29 One-command setup scripts. Done when: on a clean Windows machine, one command installs and verifies everything needed for XRender.
 
 ## M1 Prove the model
 
@@ -40,6 +41,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 - [ ] #21 Registry service with tests and Docker compose. Done when: it lists and serves packs and tests pass.
 - [ ] #22 Pack download and verification in the client. Done when: it downloads, checks sha256 and caches packs.
 - [x] #23 CI. (Pulled forward from M4.) Done when: cargo fmt/clippy/test run for Rust, pytest for training, and the runtime builds on a Windows runner.
+- [x] #36 CI: bump GitHub Actions off Node.js 20. Done when: the workflow uses the Node 24 action majors, CI passes, and the deprecation warning is gone.
 - [ ] #24 Tauri settings app. Done when: it toggles the upscaler, picks a pack, shows live stats, and closing it does not affect the running upscaler.
 
 ## M5 Beta
