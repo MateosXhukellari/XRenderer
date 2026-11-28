@@ -68,6 +68,51 @@ Unknown fields are rejected, so typos are caught early.
 Validation scenes are held out by **whole scene** (`--val-fraction`, 20% by
 default), so the model is never scored on a view it trained on.
 
+## Capturing a scene (Windows, #7)
+
+`python -m xrender_train.capture` takes both shots of one scene and saves the
+folder. It uses DXGI Desktop Duplication through `dxcam` (pinned to 0.0.5, see
+`training/requirements.txt`). The GPU hands over a copy of the finished
+desktop image, so windowed, borderless and exclusive fullscreen all work.
+Only the game window's client area is kept.
+
+Before the first session:
+
+1. In Windows, turn **HDR off** and close overlays that draw over the game
+   (Steam, GeForce Experience, Discord), so they don't end up in the shots.
+2. Run `python -m xrender_train.capture --list` from `training\`. It lists GPUs
+   and monitors. On a laptop with two GPUs, the built-in screen may belong to
+   the integrated GPU. If capture fails or returns black, pick the device that
+   shows your monitor with `--device N`.
+3. In Sekiro, pick the graphics settings you'll use for every scene (for
+   example the High preset) and **turn off motion blur and the HUD** if the
+   game's options allow it. Write them down; they go in `--settings`.
+4. Check that both 960x540 and 1920x1080 are in Sekiro's resolution list for
+   the window mode you use. Borderless modes often lock the resolution to the
+   desktop size; use windowed or fullscreen if so.
+
+For each scene:
+
+```
+cd training
+..\.venv\Scripts\python -m xrender_train.capture --out ..\data\sekiro --slug ashina-gate `
+    --settings "High, motion blur off, HUD off" --note "castle gate, overcast"
+```
+
+1. Set the game to **960x540** and frame a view. Pick still scenes: no moving
+   enemies, little wind, water or particles, because anything that moves
+   between the two shots counts as an error.
+2. Press Enter in the console and switch to the game. It captures after a
+   5-second countdown (`--delay`).
+3. Change the resolution to **1920x1080** in the game menu **without touching
+   the camera**, press Enter, and switch back.
+4. The tool checks the sizes and the alignment. If the camera moved, it saves
+   nothing and tells you to take both shots again.
+
+Scenes are numbered automatically (`0001-ashina-gate`, `0002-...`). Aim for
+variety (indoor/outdoor, foliage, stone, characters, night/day) over many
+near-identical views.
+
 ## Training and the gate report
 
 ```
