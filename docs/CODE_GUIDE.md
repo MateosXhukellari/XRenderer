@@ -144,6 +144,10 @@ It ends with a `RESULT` line (bicubic dB, model dB, gain), and the exit code
 is non-zero if the model didn't beat bicubic. `--save` writes the PyTorch
 weights; `--export DIR` writes a model pack.
 
+`--data ../data/sekiro` trains on **real** captured pairs instead (section
+3.9). Validation then uses whole held-out scenes, and the run ends with the
+gate report from `gate.py` (section 3.10).
+
 It always trains in **fp32** (32-bit floats). GTX 16xx cards have known fp16
 problems in PyTorch training.
 
@@ -184,6 +188,30 @@ capability and VRAM, then runs a real fp32 matrix multiply on the GPU. That
 catches the "no kernel image" error a wheel gives when it wasn't built for
 your GPU. Exit code 0 means CUDA works. **Compute capability** 7.5 is Turing,
 the GTX 16xx/RTX 20xx generation.
+
+### 3.9 `pairs.py`: real paired frames on disk (#9)
+
+One folder per scene: `lr.png` (the game rendered at 960x540), `hr.png` (the
+same view at 1920x1080) and `scene.json` (sizes, settings, notes). The format
+is in `DATASET.md`.
+
+- Unlike synthetic data, LR is a real render, not computed from HR, so it has
+  the game's own aliasing.
+- `check_alignment` box-downscales HR and compares it with LR at shifts of up
+  to 2 pixels. If the best match isn't at (0, 0), the camera moved between the
+  shots and the scene is skipped.
+- `split_scenes` holds out whole scenes for validation, so no validation view
+  is ever trained on.
+- Images stay in memory as uint8 and become floats only for each batch's
+  crops (4x less RAM).
+
+### 3.10 `gate.py`: the go/no-go report (#9)
+
+It scores the model and bicubic against the real HR image on every
+validation scene and prints a Markdown table (per-scene PSNR, gain, mean, and
+how many scenes the model wins). `python -m xrender_train.gate --weights
+runs/m.pt` re-scores a saved model; use the same `--seed` as training so the
+split matches. FSR 1 isn't compared yet.
 
 ## 4. Model packs in Rust (`crates/pack`)
 
@@ -259,6 +287,13 @@ Rules the build enforces:
 
 ## 6. Scripts and environment
 
+### CI (`.github/workflows/ci.yml`, #23)
+
+Runs on every PR and every push to `main`: the `check.ps1` steps (fmt, clippy
+with `-D warnings`, cargo test) on Linux **and** Windows runners, plus pytest
+with CPU torch on Linux. GitHub runners have no GPU, so GPU timing and
+capture stay manual.
+
 ### `scripts/check.ps1`
 
 Runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -D
@@ -318,6 +353,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_model.py` | Output shape is right, an untrained model is exactly bicubic, the MAC formula is right, PSNR is right, and a short CPU training run beats bicubic. |
 | `test_export.py` | Pack offsets, alignment and values round-trip, and the exporter still produces the committed fixture byte for byte. |
 | `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
+| `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
 
@@ -334,8 +370,9 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 
 ## 9. What comes next
 
-- **M1:** the 1660 Ti timings (#6), then real Sekiro frames (capture tool #7,
-  legal check #8, training and a go/no-go gate #9).
+- **M1:** the 1660 Ti timings are in (#6, DECISIONS 3b). Next: real Sekiro
+  frames (capture tool #7, legal check #8), then training and the go/no-go
+  gate on them (#9).
 - **M2:** the Windows runtime. Capture the game window into a GPU texture
   (WGC), run bicubic and then the network as HLSL compute shaders, and
   present in our own window. See `ARCHITECTURE.md` and `ROADMAP.md`.
