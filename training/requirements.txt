@@ -4,4 +4,5 @@
 # satisfied. Plain PyPI torch on Windows is CPU-only, and gpu_check.py flags it.
 torch==2.15.0
 numpy>=2.0
+pillow>=11
 pytest>=8

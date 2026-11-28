@@ -59,6 +59,7 @@ python -m pytest
 python -m xrender_train.train                             # synthetic data, prints PSNR vs bicubic
 python -m xrender_train.train --export ..\packs\synthetic-2x   # also writes a model pack
 python -m xrender_train.budget                            # MACs + forward time per 720p frame (#6)
+python -m xrender_train.train --data ..\data\sekiro --save runs\m.pt  # real pairs + gate report (#9, docs/DATASET.md)
 ```
 
 > We train in **fp32**: GTX 16xx cards have known fp16 problems in PyTorch.
