@@ -3,10 +3,29 @@
 //! This is the ONLY crate allowed to contain `unsafe` code. Every `unsafe`
 //! block must carry a `// SAFETY:` comment (enforced by
 //! `clippy::undocumented_unsafe_blocks`), and every D3D resource must be
-//! wrapped in an RAII type so it is released on drop.
+//! wrapped in an RAII type so it is released on drop. The `windows` crate's
+//! COM interface types already are RAII: dropping one calls `Release`.
 //!
-//! Empty for now: filled in by the capture/present spike (issue 10).
+//! Pieces (issue 10, the capture/present spike):
+//! - [`Gpu`]: the D3D11 device, optionally with the debug layer.
+//! - [`TargetWindow`] + [`WindowCapture`]: Windows Graphics Capture of
+//!   another program's window into GPU textures.
+//! - [`OutputWindow`] + [`Presenter`]: our own window and its swap chain.
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
 #![cfg(windows)]
+
+mod capture;
+mod device;
+mod present;
+mod window;
+
+pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use device::Gpu;
+pub use present::Presenter;
+pub use window::{OutputWindow, set_dpi_aware};
+
+/// Errors from Windows APIs (an HRESULT plus a message).
+pub type Error = windows::core::Error;
+pub type Result<T> = windows::core::Result<T>;

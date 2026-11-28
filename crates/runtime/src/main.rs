@@ -1,16 +1,32 @@
 //! Player-side upscaler process: capture -> upscale -> present.
 //!
-//! Placeholder. The capture/present spike (issue 10) lands here first.
+//! Today this is the issue 10 spike: capture a window with Windows Graphics
+//! Capture and show it, unchanged, in our own window. No upscaling yet.
+//!
+//!     cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10
 //!
 //! The runtime is Windows-only (D3D11, DXGI, Windows Graphics Capture), but
-//! the workspace must still build on Linux. Put Windows code behind
-//! `#[cfg(windows)]` and Windows-only dependencies (the `windows` crate,
-//! `xrender-gpu`) under `[target.'cfg(windows)'.dependencies]`.
+//! the workspace must still build on Linux. Windows code sits behind
+//! `#[cfg(windows)]`, and Windows-only dependencies (`xrender-gpu`) under
+//! `[target.'cfg(windows)'.dependencies]`.
 #![forbid(unsafe_code)]
 
 #[cfg(windows)]
+mod spike;
+
+#[cfg(windows)]
 fn main() {
-    println!("xrender-runtime: not implemented yet");
+    let args = match spike::Args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(msg) => {
+            eprintln!("{msg}\n\n{}", spike::USAGE);
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = spike::run(&args) {
+        eprintln!("xrender-runtime: {e}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(not(windows))]
