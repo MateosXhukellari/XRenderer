@@ -41,7 +41,8 @@ LR frame (what the game renders)
 | `crates/gpu`: D3D11 wrappers | Empty (#10) |
 | `crates/registry`: pack server | Placeholder (#21) |
 | `shaders/`: HLSL | Empty (#13, #14) |
-| Real Sekiro frames | Not yet (#7, #9) |
+| `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
+| Real Sekiro frames | Capturing (#9) |
 
 The work so far answers one question before any runtime exists: **can a
 network small enough for the frame budget beat bicubic by enough to be worth
@@ -213,6 +214,34 @@ how many scenes the model wins). `python -m xrender_train.gate --weights
 runs/m.pt` re-scores a saved model; use the same `--seed` as training so the
 split matches. FSR 1 isn't compared yet.
 
+### 3.11 `capture.py`: taking the pairs (Windows, #7)
+
+A session tool: start it once, stay in the game, press F9 for the LR shot
+and F9 again for the HR shot. It checks the pair with `save_pair` (sizes plus
+`check_alignment`) and writes a scene folder via `pairs.write_scene`. The
+steps for the user are in `DATASET.md`.
+
+- **Testable core:** `run_session` takes plain `wait_key`, `grab` and `beep`
+  functions, so the state machine (LR -> HR -> save, retry on failure, F10
+  reset, Ctrl+C) is tested on Linux with fakes. Only `WindowsGrabber` and
+  `Hotkeys` touch Windows.
+- **Screenshots:** DXGI Desktop Duplication through `dxcam`, which copies the
+  finished desktop image on the GPU. `WindowsGrabber` finds the game window
+  (an exact title match beats a substring one, because a terminal's title can
+  contain `..\data\sekiro`), waits until it is restored at the expected size,
+  and cuts out its client area (the part inside the borders).
+- **A new dxcam camera for every shot.** dxcam checks the region against the
+  display mode it saw at creation, before grabbing. After the game switches
+  to a larger fullscreen mode, an old camera rejects every grab and never
+  notices the change (#40).
+- **Keys:** F9/F10 are read by polling `GetAsyncKeyState`, not with
+  `RegisterHotKey`, because games can switch global hotkeys off while they are
+  in front. If the game runs as administrator, the tool must too: Windows
+  hides input aimed at elevated windows from normal programs.
+- **DPI:** `_set_dpi_aware` runs before dxcam is imported. Otherwise, at 125%
+  display scaling, Windows reports scaled sizes (1536x864 instead of
+  1920x1080) and the region would be wrong.
+
 ## 4. Model packs in Rust (`crates/pack`)
 
 ### 4.1 `xrender_pack::Pack`
@@ -354,6 +383,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_export.py` | Pack offsets, alignment and values round-trip, and the exporter still produces the committed fixture byte for byte. |
 | `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
+| `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
 
