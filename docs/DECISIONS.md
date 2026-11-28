@@ -51,6 +51,41 @@ budget. We need something in between (for example, depth helps more than
 width), plus FP16 or INT8. #6 measures the real timings; synthetic gains
 won't transfer 1:1 to Sekiro (#9).
 
+**Measured (#6), 2026-11-28, GTX 1660 Ti Mobile, Linux** (driver 580.173,
+torch 2.15.0+cu132). `python -m xrender_train.budget`: 1280x720 input, 2x
+to 2560x1440, eager PyTorch, median of 30 runs:
+
+| Model | GMAC per 720p frame | fp32 ms | fp16 ms | fp32 TMAC/s |
+|---|---|---|---|---|
+| bicubic only | 0.0 | 6.60 | 6.69 | - |
+| 16x3 (default) | 4.1 | 15.45 | 20.80 | 0.27 |
+| 16x4 | 6.2 | 18.89 | 26.53 | 0.33 |
+| 16x5 | 8.4 | 22.84 | 32.97 | 0.37 |
+| 24x4 | 12.5 | 24.04 | 25.42 | 0.52 |
+| 32x3 | 12.5 | 21.95 | 38.76 | 0.57 |
+| 32x5 | 29.5 | 35.30 | 77.30 | 0.83 |
+
+Same GPU as the Windows test machine (the laptop dual-boots), so the numbers
+carry over apart from driver differences.
+
+What this tells us:
+- These are upper bounds, not runtime estimates. Bicubic alone costs 6.6 ms
+  here, so most of each number is PyTorch overhead: one kernel per layer and
+  full-resolution fp32 tensors written to memory between layers.
+- The GPU reaches only 10-30% of its fp32 peak, so the small models are
+  limited by memory traffic, not math. Fused HLSL shaders that keep
+  intermediate data on-chip (#13, #14) should be much faster than this.
+- fp16 is slower than fp32 for every model, which matches the known PyTorch
+  fp16 problems on GTX 16xx. That says nothing yet about fp16 in our own
+  shaders.
+- Cost grows with MACs as expected: 32x5 is about 7x the work of 16x3.
+
+Still open: the real per-frame cost. That needs the HLSL version (#14) and
+GPU timestamps (#15). Until then, pick the model size from MACs. To fit
+2-4 ms, 16x3 (4.1 GMAC) needs 1-2 TMAC/s from the shader, about 40-75% of
+the fp32 peak. 16x5 (8.4 GMAC) needs at least 2.1 TMAC/s even for 4 ms.
+Anything bigger needs packed fp16 or INT8 (`dot4add_i8packed`) in HLSL.
+
 ### 4. Rust vs C++20 runtime
 The decision comes after the one-day spike (issue 10). Criteria: how painful
 the `windows` crate COM ergonomics are, how D3D debug-layer output and
