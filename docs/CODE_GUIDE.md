@@ -37,8 +37,8 @@ LR frame (what the game renders)
 | `training/`: synthetic data, model, training, export, budget report | Working, tested |
 | `crates/pack`: model pack reader and validator | Working, tested |
 | `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
-| `crates/runtime`: capture, upscale, present | Placeholder (#10 onwards) |
-| `crates/gpu`: D3D11 wrappers | Empty (#10) |
+| `crates/runtime`: capture, upscale, present | Spike: capture a window and present it unchanged (#10). No upscaling yet |
+| `crates/gpu`: D3D11, WGC and swap-chain wrappers | Spike-quality (#10); hardened in #11/#12 |
 | `crates/registry`: pack server | Placeholder (#21) |
 | `shaders/`: HLSL | Empty (#13, #14) |
 | `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
@@ -294,8 +294,8 @@ When the format changes, update `export.py`, `crates/pack`, the fixture and
 | Crate | Package | What it is |
 |---|---|---|
 | `crates/pack` | `xrender-pack` | The pack reader (above). Shared by the runtime and the registry. |
-| `crates/gpu` | `xrender-gpu` | D3D11/DXGI/capture wrappers. Empty until #10. |
-| `crates/runtime` | `xrender-runtime` | The player-side process. Prints a placeholder message. |
+| `crates/gpu` | `xrender-gpu` | D3D11/DXGI/capture wrappers (section 5.1). The only crate with `unsafe`. |
+| `crates/runtime` | `xrender-runtime` | The player-side process. Today: the #10 capture -> present spike. |
 | `crates/registry` | `xrender-registry` | The pack server. Placeholder. |
 
 Rules the build enforces:
@@ -313,6 +313,39 @@ Rules the build enforces:
 - The toolchain is pinned in `rust-toolchain.toml` (1.96.0, with rustfmt and
   clippy). rustup installs it automatically inside the repo.
 - Warnings are errors in clippy (`-D warnings`).
+
+### 5.1 The capture -> present spike (#10)
+
+`cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10`
+finds a window by its exact title, captures it, and shows it unchanged in
+our own window. It prints frames per second and the CPU time of copy +
+Present once a second.
+
+The pieces, all in `crates/gpu`:
+
+- **`Gpu`** (`device.rs`): the D3D11 device (creates GPU resources) and its
+  immediate context (records GPU work). Debug builds ask for the **D3D debug
+  layer**, which checks every call and lists leaked objects when the `Gpu`
+  is dropped (in the debugger output, e.g. Sysinternals DebugView). The layer
+  is the optional Windows feature *Graphics Tools*; without it we fall back
+  to a normal device.
+- **`TargetWindow` + `WindowCapture`** (`capture.rs`): Windows Graphics
+  Capture. The OS hands us each new frame of the window as a texture (an
+  image in GPU memory), with no CPU copy and nothing injected into the game.
+  `latest_frame` drains the queue and keeps only the newest frame. When the
+  window changes size, the frame pool is recreated.
+- **`OutputWindow`** (`window.rs`): a plain Win32 window and a non-blocking
+  message pump.
+- **`Presenter`** (`present.rs`): a flip-model swap chain, the small set of
+  images our window shows in turn. Each frame is copied into the back buffer
+  and presented with vsync, and the buffers are resized when the frame size
+  changes. Flip-model Present only queues the frame, so the printed CPU time
+  is not GPU cost (GPU timestamps are #15).
+
+The `windows` crate's COM types release themselves on drop, so they are the
+RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
+Not done yet: a borderless output window and frame pacing (#12), a
+preallocated texture pool (#11), and any upscaling (#13, #14).
 
 ## 6. Scripts and environment
 
