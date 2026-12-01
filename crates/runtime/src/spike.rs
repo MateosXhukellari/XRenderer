@@ -1,4 +1,5 @@
-//! Issue 10 spike: capture a window and present it unchanged.
+//! Capture a window and present it unchanged (the #10 spike, now with a
+//! click-through overlay and frame pacing from #12). No upscaling yet.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -6,10 +7,12 @@ use std::time::{Duration, Instant};
 use xrender_gpu::{Gpu, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
-  --seconds N      stop after N seconds (default: run until the window is closed)
+  --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
+  --windowed       show the output in a normal window instead of the
+                   click-through overlay over the game's monitor
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -17,6 +20,7 @@ pub const USAGE: &str =
 pub struct Args {
     pub window: String,
     pub seconds: Option<u64>,
+    pub windowed: bool,
     pub debug: bool,
 }
 
@@ -25,6 +29,7 @@ impl Args {
         let mut args = Args {
             window: "Sekiro".into(),
             seconds: None,
+            windowed: false,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -37,6 +42,7 @@ impl Args {
                             .map_err(|_| format!("--seconds: {n:?} is not a number"))?,
                     );
                 }
+                "--windowed" => args.windowed = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -47,13 +53,64 @@ impl Args {
     }
 }
 
-/// Per-second counters, printed and reset once a second. Plain integers, so
-/// the frame loop does no heap allocation.
-#[derive(Default)]
+/// Average and maximum of a set of durations. Plain numbers, so the frame
+/// loop does no heap allocation.
+#[derive(Clone, Copy, Default)]
+struct Timing {
+    sum: Duration,
+    max: Duration,
+    count: u32,
+}
+
+impl Timing {
+    fn add(&mut self, d: Duration) {
+        self.sum += d;
+        self.max = self.max.max(d);
+        self.count += 1;
+    }
+
+    fn merge(&mut self, other: Timing) {
+        self.sum += other.sum;
+        self.max = self.max.max(other.max);
+        self.count += other.count;
+    }
+}
+
+/// Prints "avg X ms, max Y ms", or "n/a" without samples. Formatting
+/// happens in `Display`, so printing allocates no temporary strings.
+impl std::fmt::Display for Timing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.count == 0 {
+            return f.write_str("n/a");
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        write!(
+            f,
+            "avg {:.2} ms, max {:.2} ms",
+            ms(self.sum) / f64::from(self.count),
+            ms(self.max)
+        )
+    }
+}
+
+/// Per-second counters, printed and reset once a second.
+#[derive(Clone, Copy, Default)]
 struct Stats {
-    captured: u32,
-    present_time: Duration,
-    present_max: Duration,
+    presented: u32,
+    /// CPU time of copy + Present. Flip-model Present only queues the frame,
+    /// so this is not GPU cost; GPU timestamps come with #15.
+    present_cpu: Timing,
+    /// Added latency: the vblank where DWM would have shown the game frame
+    /// (WGC's timestamp) -> the vblank where our copy went on screen.
+    added: Timing,
+}
+
+impl Stats {
+    fn merge(&mut self, other: Stats) {
+        self.presented += other.presented;
+        self.present_cpu.merge(other.present_cpu);
+        self.added.merge(other.added);
+    }
 }
 
 pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
@@ -85,7 +142,14 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     println!("capturing {:?}: client area {width}x{height}", args.window);
 
-    let window = OutputWindow::new("XRender (spike: capture -> present)", width, height)?;
+    let window = if args.windowed {
+        OutputWindow::new("XRender (capture -> present)", width, height)?
+    } else {
+        let w = OutputWindow::overlay("XRender", target)?;
+        let (mw, mh) = w.size();
+        println!("overlay: {mw}x{mh}, click-through. Stop with Ctrl+C here.");
+        w
+    };
     let mut presenter = Presenter::new(&gpu, &window, width, height)?;
     if let Some(first) = capture.frame() {
         presenter.present(&gpu, first)?;
@@ -94,45 +158,58 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 
     let deadline = args.seconds.map(|s| started + Duration::from_secs(s));
     let mut stats = Stats::default();
+    let mut total = Stats::default();
     let mut second = Instant::now();
-    let (mut total_frames, mut total_seconds) = (0u64, 0u64);
+    let mut seconds = 0u64;
+    // Frame pacing: wait until the swap chain has room for one frame, then
+    // take the newest captured frame and present it. Waiting first means the
+    // frame we pick is as fresh as possible when it goes on screen.
+    let mut slot = false;
 
     while window.pump() && target.is_alive() && deadline.is_none_or(|d| Instant::now() < d) {
-        match capture.latest_frame()? {
-            Some(frame) => {
-                if (frame.width, frame.height) != size {
-                    size = (frame.width, frame.height);
-                    println!("resized: {}x{}", size.0, size.1);
+        if !slot {
+            // A short timeout keeps the window responsive if nothing shows.
+            slot = presenter.wait_for_slot(Duration::from_millis(50));
+        }
+        if slot {
+            match capture.latest_frame()? {
+                Some(frame) => {
+                    if (frame.width, frame.height) != size {
+                        size = (frame.width, frame.height);
+                        println!("resized: {}x{}", size.0, size.1);
+                    }
+                    let t = Instant::now();
+                    presenter.present(&gpu, frame)?;
+                    stats.present_cpu.add(t.elapsed());
+                    stats.presented += 1;
+                    slot = false;
                 }
-                let t = Instant::now();
-                // CPU time of copy + Present. Flip-model Present only queues
-                // the frame (it blocks once the queue is full), so this is not
-                // GPU cost; GPU timestamps come with issue 15.
-                presenter.present(&gpu, frame)?;
-                let dt = t.elapsed();
-                stats.captured += 1;
-                stats.present_time += dt;
-                stats.present_max = stats.present_max.max(dt);
+                // Nothing new (a static window sends no frames). Don't spin.
+                None => std::thread::sleep(Duration::from_millis(1)),
             }
-            // Nothing new (a static window sends no frames). Don't spin.
-            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+        if let Some(d) = presenter.displayed_latency() {
+            stats.added.add(d);
         }
         if second.elapsed() >= Duration::from_secs(1) {
-            let avg = stats.present_time.as_secs_f64() * 1000.0 / f64::from(stats.captured.max(1));
             println!(
-                "{:>3} fps captured+presented | CPU time in copy+Present: avg {avg:.2} ms, max {:.2} ms",
-                stats.captured,
-                stats.present_max.as_secs_f64() * 1000.0
+                "{:>3} fps | copy+Present CPU: {} | added latency: {}",
+                stats.presented, stats.present_cpu, stats.added,
             );
-            total_frames += u64::from(stats.captured);
-            total_seconds += 1;
+            total.merge(stats);
+            seconds += 1;
             stats = Stats::default();
             second = Instant::now();
         }
     }
     println!(
-        "done: {total_frames} frames in {total_seconds} s, frame texture created {} time(s)",
+        "done: {} frames in {seconds} s, frame texture created {} time(s)",
+        total.presented,
         capture.resizes()
+    );
+    println!(
+        "added latency (game frame's vblank -> ours): {} ({} samples)",
+        total.added, total.added.count
     );
     Ok(())
 }
@@ -150,6 +227,7 @@ mod tests {
         let a = parse(&[]).unwrap();
         assert_eq!(a.window, "Sekiro");
         assert_eq!(a.seconds, None);
+        assert!(!a.windowed);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -160,6 +238,7 @@ mod tests {
             "Untitled - Notepad",
             "--seconds",
             "5",
+            "--windowed",
             "--no-debug",
         ])
         .unwrap();
@@ -168,6 +247,7 @@ mod tests {
             Args {
                 window: "Untitled - Notepad".into(),
                 seconds: Some(5),
+                windowed: true,
                 debug: false
             }
         );

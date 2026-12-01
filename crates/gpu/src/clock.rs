@@ -1,0 +1,23 @@
+//! The performance counter (QPC), Windows' high-resolution clock. WGC frame
+//! timestamps (100 ns units) and DXGI's vblank times (QPC ticks) are both on
+//! its timeline, so latency is one minus the other once the units match.
+
+use std::sync::OnceLock;
+
+use windows::Win32::System::Performance::QueryPerformanceFrequency;
+
+/// Ticks per second. Fixed at boot, so it's read once.
+fn frequency() -> i64 {
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    *FREQ.get_or_init(|| {
+        let mut f = 0;
+        // SAFETY: `f` is a writable i64. Never fails on Windows XP or later.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1)
+    })
+}
+
+/// Converts QPC ticks to 100-nanosecond units (WinRT's `TimeSpan` unit).
+pub(crate) fn ticks_to_100ns(ticks: i64) -> i64 {
+    (i128::from(ticks) * 10_000_000 / i128::from(frequency())) as i64
+}
