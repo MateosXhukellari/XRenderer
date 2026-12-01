@@ -21,7 +21,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 
 ## M2 Windows runtime
 
-- [ ] #10 Rust spike: capture a window and present it. Done when: it builds on Windows with cargo, a window is captured into a GPU texture and shown, and we record whether to keep Rust or switch to C++.
+- [x] #10 Rust spike: capture a window and present it. Done when: it builds on Windows with cargo, a window is captured into a GPU texture and shown, and we record whether to keep Rust or switch to C++.
 - [ ] #11 Capture hardening. Done when: a borderless Sekiro window is captured with a preallocated texture pool, handles resize, and does no per-frame allocation.
 - [ ] #12 Present pass-through. Done when: the output window runs with VSync and frame pacing, and the added latency is measured.
 - [ ] #13 Baseline upscale shader. Done when: an HLSL bicubic/Lanczos compute pass runs in the pipeline.
