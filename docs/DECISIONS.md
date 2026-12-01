@@ -5,6 +5,77 @@ the choice, and the reason (the measurements, if any).
 
 ## Open
 
+### Legal findings: Phantom Blade Zero (#45)
+
+The owner switched the first game to Phantom Blade Zero (2026-12-01). #38
+requires a license check per game before any frames are captured. **No
+frames until the owner decides.**
+
+**Findings (draft for #45, 2026-12-01. Not legal advice. The decision is the
+owner's.)**
+
+Source: the *Phantom Blade Zero EULA* on Steam
+(store.steampowered.com/eula/4115450_eula_0, app 4115450), "Updated on:
+November 6, 2025", English text. The licensor is **PARAWULIN PRODUCTION
+LIMITED**, not S-GAME (S-GAME is listed as developer and publisher on
+Steam). Gaps: Art. 14.2 says the Chinese original prevails and it wasn't
+read; the separate Denuvo terms and privacy policy weren't read.
+
+What the agreement says:
+
+- **Art. 1.4 / 2.1 License:** "non-commercial, revocable, ... non-exclusive,
+  non-transferable" right to use the game; one copy on a personal device.
+- **Art. 2.2:** without PARAWULIN's prior consent, "(whether for profit or
+  otherwise)", no: (1) reverse engineering; (2) "Reproducing, distributing,
+  transmitting, or displaying the Game or any of its content"; (3) publicly
+  broadcasting the game; (4) "Creating derivative works based on the Game";
+  (5) commercial gain. This is **broader than Activision's §3.A(7)**, which
+  covered derivative works of the *software*; here it is the Game and "any
+  of its content", and non-profit use is not exempt.
+- **Art. 3.1 Ownership:** all rights in "artwork, ... audio-visual elements"
+  ("Game Content") stay with PARAWULIN. Art. 3.3 bars using their names or
+  trademarks without written consent.
+- **Art. 8.1 / 8.2:** no "unauthorized third-party software", "unauthorized
+  plug-ins, bots, or automation tools", or "modifying data". XRender's
+  external capture runs outside the game and changes nothing in it, but the
+  wording is broad, as with Sekiro.
+- **DRM:** the PC version uses Denuvo anti-tamper (Steam store page). No
+  anti-cheat is listed. Window capture (DXGI Desktop Duplication / WGC)
+  doesn't touch the game's process or files. The later in-game hook mode
+  would, and must not be built for this game without re-checking.
+- **Art. 11:** Hong Kong law, HKIAC arbitration.
+- **Not mentioned anywhere:** screenshots, recording, machine learning, AI
+  training, data mining. There is no text-and-data-mining clause or opt-out.
+
+What this means for XRender:
+
+1. **Capturing frames and training privately.** Higher risk than Sekiro.
+   Read literally, saving screenshots to `data/` is "reproducing" game
+   content, and Art. 2.2 doesn't exempt private or non-profit use. In
+   practice private screenshots are what every player does (Steam's own F12
+   key) and no one enforces against them; the frames never leave this PC
+   under option A. Risk: low in practice, but the text doesn't support it the
+   way Activision's personal-use grant did.
+2. **Distributing packs trained on its frames.** Weights trained on its
+   frames could be argued to be a "derivative work based on the Game"
+   (Art. 2.2(4)), which is expressly barred. Much weaker ground than
+   Sekiro's: in effect blocked without PARAWULIN's consent.
+3. **Baseline:** the game ships TSR, DLSS, FSR and XeSS (Unreal Engine 5), so
+   per #38 its gate report must beat the built-in FSR/XeSS at the same render
+   resolution, not just bicubic. That's a much harder bar than Sekiro's.
+
+Options:
+
+- **A. Private only, as for Sekiro.** Capture and train on the owner's PC;
+  never publish frames or packs. Accepts the literal Art. 2.2(2) reading as
+  a low practical risk.
+- **B. Ask PARAWULIN for consent first** (cs@parawulin.com, Art. 13.2). Art.
+  2.2 allows everything "with prior consent". Slow, may get no answer.
+- **C. Keep Sekiro as the first game** and capture when the owner has an
+  hour, using a save with areas unlocked. Phantom Blade Zero stays a later
+  game (#38).
+- **D. Another game with friendlier terms** for the first prototype.
+
 ### 1. Non-integer scale: 720p -> 1080p is 1.5x
 A simple network (for example one ending in a pixel-shuffle layer) upscales by
 an integer factor, like 2x. Options:
