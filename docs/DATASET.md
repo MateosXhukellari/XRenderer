@@ -70,6 +70,9 @@ default), so the model is never scored on a view it trained on.
 
 ## Capturing a scene (Windows, #7)
 
+Short form, from the repo root: `.\capture <scene-name>` (see
+`scripts\capture.ps1` for `-Game`, `-Settings`, `-Note`, `-Window`).
+
 `python -m xrender_train.capture` runs a capture session: you stay in the game
 and press **F9** for each shot. It uses DXGI Desktop Duplication through
 `dxcam` (pinned to 0.0.5, see `training/requirements.txt`). The GPU hands over

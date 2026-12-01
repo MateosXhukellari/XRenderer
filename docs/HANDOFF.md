@@ -98,7 +98,16 @@ then F9 at 1920x1080, and the scene is saved. The full guide is in
   `C:\Program Files\GitHub CLI\gh.exe`.
 - Setup for captures: HDR off, overlays closed (Steam, Discord, GeForce).
 
-Session command (admin PowerShell; the log goes to the gitignored `data\`):
+Session command (admin PowerShell, from the repo root). `capture.cmd` wraps
+`scripts\capture.ps1`, which fills in the game's folder, window title and
+settings and logs to the gitignored `data\capture-session.log`:
+
+```powershell
+.\capture forest                       # Phantom Blade Zero, scenes 0001-forest, ...
+.\capture -Game sekiro ashina          # Sekiro
+```
+
+The long form it runs:
 
 ```powershell
 cd C:\Users\Mateos\XRenderer\training

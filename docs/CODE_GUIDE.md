@@ -364,6 +364,18 @@ with `-D warnings`, cargo test) on Linux **and** Windows runners, plus pytest
 with CPU torch on Linux. GitHub runners have no GPU, so GPU timing and
 capture stay manual.
 
+### `capture.cmd` + `scripts/capture.ps1`
+
+One short command for a capture session: `.\capture [scene-name]` from the
+repo root. The `.cmd` file only exists so the `.ps1` runs without changing
+PowerShell's execution policy. The script picks the game's data folder,
+window title and default settings (`-Game phantom-blade-zero` by default, or
+`sekiro`), warns if the shell isn't admin (an elevated game ignores F9 from
+normal programs), and tees the output to `data\capture-session.log`. Two
+Windows PowerShell 5.1 traps it avoids: empty arguments are dropped when
+calling a program (so `--note` is passed only when set), and Python's
+stderr lines become errors under `$ErrorActionPreference = "Stop"`.
+
 ### `scripts/check.ps1`
 
 Runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -D
