@@ -3,6 +3,10 @@
     data/sekiro/0001-ashina-castle/
         lr.png       the game rendered at the low resolution (e.g. 960x540)
         hr.png       the same view rendered at scale x that (e.g. 1920x1080)
+
+`scale` is 2 or 1.5 (Phantom Blade Zero can't go below 720p, so its pair is
+1280x720 -> 1920x1080). Training only handles whole-number scales so far; how
+the model does 1.5x is DECISIONS #1.
         scene.json   sizes, settings and notes
 
 Unlike the synthetic pairs, LR is not computed from HR here. Both images are
@@ -21,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image
 
 from .data import make_lr, random_pair_crop
@@ -34,7 +39,7 @@ class SceneMeta:
     """Contents of scene.json. Sizes are [width, height] in pixels."""
 
     game: str
-    scale: int
+    scale: int | float  # 2, or 1.5 for a 720p -> 1080p pair
     lr_size: tuple[int, int]
     hr_size: tuple[int, int]
     settings: str = ""
@@ -66,7 +71,7 @@ class SceneMeta:
             raise ValueError(f"unknown fields in scene.json: {sorted(unknown)}")
         meta = cls(
             game=str(d["game"]),
-            scale=int(d["scale"]),
+            scale=_scale(d["scale"]),
             lr_size=_size(d["lr_size"], "lr_size"),
             hr_size=_size(d["hr_size"], "hr_size"),
             settings=str(d.get("settings", "")),
@@ -77,11 +82,21 @@ class SceneMeta:
         return meta
 
     def validate(self) -> None:
-        if self.scale < 2:
-            raise ValueError(f"scale must be >= 2, got {self.scale}")
+        if self.scale not in ALLOWED_SCALES:
+            raise ValueError(f"scale must be one of {ALLOWED_SCALES}, got {self.scale}")
         lw, lh = self.lr_size
         if self.hr_size != (lw * self.scale, lh * self.scale):
             raise ValueError(f"hr_size {self.hr_size} is not lr_size {self.lr_size} x{self.scale}")
+
+
+# 1.5 is exact in binary floating point, so lw * 1.5 compares exactly.
+ALLOWED_SCALES = (1.5, 2, 3, 4)
+
+
+def _scale(v) -> int | float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"scale must be a number, got {v!r}")
+    return int(v) if float(v).is_integer() else float(v)
 
 
 def _size(v, name: str) -> tuple[int, int]:
@@ -145,14 +160,18 @@ def scene_dirs(root: Path) -> list[Path]:
     return sorted(p.parent for p in root.glob(f"*/{SCENE_FILE}"))
 
 
-def check_alignment(lr: torch.Tensor, hr: torch.Tensor, scale: int, max_shift: int = 2) -> tuple[int, int, float]:
+def check_alignment(lr: torch.Tensor, hr: torch.Tensor, scale: int | float, max_shift: int = 2) -> tuple[int, int, float]:
     """Find the LR-pixel shift (dy, dx) that best lines HR up with LR.
 
     HR is box-downscaled to LR size and compared with LR at every shift up
     to `max_shift` pixels. A well-paired scene has its best match at (0, 0).
     Returns (dy, dx, mean absolute error in [0, 1] at that shift).
+    A 1.5x pair uses area averaging over the uneven pixel boxes instead.
     """
-    small = make_lr(to_float(hr).unsqueeze(0), scale)[0]
+    if float(scale).is_integer():
+        small = make_lr(to_float(hr).unsqueeze(0), int(scale))[0]
+    else:
+        small = F.adaptive_avg_pool2d(to_float(hr).unsqueeze(0), tuple(lr.shape[-2:]))[0]
     ref = to_float(lr)
     m = max_shift
     core = ref[:, m:-m, m:-m]
@@ -177,6 +196,12 @@ class RealPairs:
         if len(scales) != 1:
             raise ValueError(f"scenes mix scales {sorted(scales)}")
         self.scale = scales.pop()
+        if not float(self.scale).is_integer():
+            raise ValueError(
+                f"scenes are {self.scale}x; training only supports whole-number scales so far "
+                "(how the model does 1.5x is DECISIONS #1)"
+            )
+        self.scale = int(self.scale)
         self.scenes = scenes
         self._gen = torch.Generator().manual_seed(seed)
 

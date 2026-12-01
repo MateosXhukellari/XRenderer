@@ -89,6 +89,45 @@ def test_alignment_check_finds_camera_shift():
     assert (dy, dx) == (1, 2)
 
 
+def fake_pair_15(seed: int, lr_w: int = 64, lr_h: int = 48) -> tuple[torch.Tensor, torch.Tensor]:
+    """A uint8 1.5x pair: LR is HR area-averaged down to 2/3 the size."""
+    hr_w, hr_h = lr_w * 3 // 2, lr_h * 3 // 2
+    hr = synthetic_image(max(hr_w, hr_h), torch.Generator().manual_seed(seed))[:, :hr_h, :hr_w]
+    lr = torch.nn.functional.adaptive_avg_pool2d(hr.unsqueeze(0), (lr_h, lr_w))[0]
+    return (lr * 255).round().to(torch.uint8), (hr * 255).round().to(torch.uint8)
+
+
+def test_scene_json_accepts_one_and_a_half(tmp_path):
+    m = SceneMeta(game="pbz", scale=1.5, lr_size=(1280, 720), hr_size=(1920, 1080))
+    assert SceneMeta.from_json(m.to_json()) == m
+    assert json.loads(m.to_json())["scale"] == 1.5
+    # An odd LR width has no whole-pixel 1.5x size.
+    with pytest.raises(ValueError):
+        SceneMeta(game="pbz", scale=1.5, lr_size=(1281, 720), hr_size=(1921, 1080)).validate()
+    with pytest.raises(ValueError):
+        SceneMeta(game="pbz", scale=1.25, lr_size=(1280, 720), hr_size=(1600, 900)).validate()
+    lr, hr = fake_pair_15(1, lr_w=32, lr_h=16)
+    small = SceneMeta(game="pbz", scale=1.5, lr_size=(32, 16), hr_size=(48, 24))
+    write_scene(tmp_path / "0001-x", small, lr, hr)
+    assert load_scene(tmp_path / "0001-x").meta.scale == 1.5
+
+
+def test_alignment_check_at_one_and_a_half():
+    lr, hr = fake_pair_15(3)
+    dy, dx, err = check_alignment(lr, hr, 1.5)
+    assert (dy, dx) == (0, 0) and err < 0.01
+    # 3 HR pixels = 2 LR pixels at 1.5x.
+    dy, dx, _ = check_alignment(lr, torch.roll(hr, shifts=(3, 0), dims=(1, 2)), 1.5)
+    assert (dy, dx) == (2, 0)
+
+
+def test_real_pairs_refuses_one_and_a_half(tmp_path):
+    lr, hr = fake_pair_15(0, lr_w=32, lr_h=16)
+    write_scene(tmp_path / "s", SceneMeta(game="pbz", scale=1.5, lr_size=(32, 16), hr_size=(48, 24)), lr, hr)
+    with pytest.raises(ValueError, match="DECISIONS #1"):
+        RealPairs([load_scene(tmp_path / "s")], seed=0)
+
+
 def test_load_checked_skips_misaligned(tmp_path):
     make_dataset(tmp_path, 3)
     lr, hr = fake_pair(9)

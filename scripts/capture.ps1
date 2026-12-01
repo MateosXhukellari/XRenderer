@@ -7,7 +7,9 @@
 #   .\capture forest -Note "rainy forest path"
 #   .\capture -Game sekiro ashina
 #
-# In the game: F9 at 960x540, switch to 1920x1080, F9 again. The scene is
+# In the game: F9 at the low resolution, switch to 1920x1080, F9 again.
+# Phantom Blade Zero: 1280x720 -> 1920x1080 (1.5x; the game has nothing
+# below 720p). Sekiro: 960x540 -> 1920x1080 (2x). The scene is
 # saved and numbered automatically. The full guide is in docs/DATASET.md.
 # Output goes to data\<game>\ and the log to data\capture-session.log (both
 # gitignored: game frames are never committed).
@@ -30,8 +32,8 @@ $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 
 # Defaults per game. The window title only needs to contain this text.
 $games = @{
-    "phantom-blade-zero" = @{ Window = "Phantom Blade"; Settings = "Low preset, motion blur off, HUD off" }
-    "sekiro"             = @{ Window = "Sekiro"; Settings = "High, motion blur off" }
+    "phantom-blade-zero" = @{ Window = "Phantom Blade"; LrSize = "1280x720"; Scale = "1.5"; Settings = "Low preset, motion blur off, HUD off" }
+    "sekiro"             = @{ Window = "Sekiro"; LrSize = "960x540"; Scale = "2"; Settings = "High, motion blur off" }
 }
 $g = $games[$Game]
 if (-not $Window) { $Window = $g.Window }
@@ -56,11 +58,11 @@ $data = Join-Path $repo "data"
 New-Item -ItemType Directory -Force (Join-Path $data $Game) | Out-Null
 $log = Join-Path $data "capture-session.log"
 
-Write-Host "Capturing $Game (window '$Window'), scenes named '$Slug'. Settings: $Settings" -ForegroundColor Green
+Write-Host "Capturing $Game (window '$Window'), scenes named '$Slug', $($g.LrSize) -> 1920x1080. Settings: $Settings" -ForegroundColor Green
 # -u: print each line immediately, so the log and the screen stay live.
 $argv = @("-u", "-m", "xrender_train.capture",
     "--out", (Join-Path $data $Game), "--game", $Game, "--window", $Window,
-    "--slug", $Slug, "--settings", $Settings)
+    "--slug", $Slug, "--lr-size", $g.LrSize, "--scale", $g.Scale, "--settings", $Settings)
 # Windows PowerShell drops empty arguments, which would leave --note with
 # no value. Only pass it when there is one.
 if ($Note) { $argv += @("--note", $Note) }
