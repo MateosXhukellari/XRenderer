@@ -76,8 +76,9 @@ impl Presenter {
             self.width = frame.width;
             self.height = frame.height;
         }
-        // The capture texture can be a little larger than the content (the
-        // pool rounds up), so copy only the content rectangle.
+        // The frame is exactly width x height now (capture crops it), and the
+        // buffers were resized above, so this copies the whole frame. The
+        // min() only guards a zero-size frame that skipped the resize.
         let src_box = D3D11_BOX {
             left: 0,
             top: 0,

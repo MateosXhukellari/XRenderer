@@ -74,28 +74,23 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 
     // Wait for the first frame to learn the size before opening our window.
     let started = Instant::now();
-    let first = loop {
+    let (width, height) = loop {
         if let Some(f) = capture.latest_frame()? {
-            break f;
+            break (f.width, f.height);
         }
         if started.elapsed() > Duration::from_secs(3) {
             return Err("no frame from Windows Graphics Capture in 3 s".into());
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    println!(
-        "capturing {:?}: {}x{}",
-        args.window, first.width, first.height
-    );
+    println!("capturing {:?}: client area {width}x{height}", args.window);
 
-    let window = OutputWindow::new(
-        "XRender (spike: capture -> present)",
-        first.width,
-        first.height,
-    )?;
-    let mut presenter = Presenter::new(&gpu, &window, first.width, first.height)?;
-    presenter.present(&gpu, &first)?;
-    drop(first);
+    let window = OutputWindow::new("XRender (spike: capture -> present)", width, height)?;
+    let mut presenter = Presenter::new(&gpu, &window, width, height)?;
+    if let Some(first) = capture.frame() {
+        presenter.present(&gpu, first)?;
+    }
+    let mut size = (width, height);
 
     let deadline = args.seconds.map(|s| started + Duration::from_secs(s));
     let mut stats = Stats::default();
@@ -105,11 +100,15 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     while window.pump() && target.is_alive() && deadline.is_none_or(|d| Instant::now() < d) {
         match capture.latest_frame()? {
             Some(frame) => {
+                if (frame.width, frame.height) != size {
+                    size = (frame.width, frame.height);
+                    println!("resized: {}x{}", size.0, size.1);
+                }
                 let t = Instant::now();
                 // CPU time of copy + Present. Flip-model Present only queues
                 // the frame (it blocks once the queue is full), so this is not
                 // GPU cost; GPU timestamps come with issue 15.
-                presenter.present(&gpu, &frame)?;
+                presenter.present(&gpu, frame)?;
                 let dt = t.elapsed();
                 stats.captured += 1;
                 stats.present_time += dt;
@@ -131,7 +130,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             second = Instant::now();
         }
     }
-    println!("done: {total_frames} frames in {total_seconds} s");
+    println!(
+        "done: {total_frames} frames in {total_seconds} s, frame texture created {} time(s)",
+        capture.resizes()
+    );
     Ok(())
 }
 

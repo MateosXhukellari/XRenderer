@@ -1,6 +1,14 @@
 //! Windows Graphics Capture (WGC): the OS hands us each new frame of another
 //! program's window as a D3D11 texture, without a CPU copy and without
 //! touching the game process.
+//!
+//! WGC's textures belong to its frame pool and are reused as soon as we hand
+//! a frame back. So each new frame is copied (on the GPU) into a texture we
+//! own, [`CapturedFrame`], which stays valid until the next frame. Only the
+//! window's client area is copied: in windowed mode WGC also sends the title
+//! bar and borders, which must not reach the upscaler. The copy is
+//! preallocated and recreated only when the client area changes size, so the
+//! per-frame path creates no GPU resources.
 
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -8,15 +16,21 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, IsIconic, IsWindow};
 use windows::core::{HSTRING, Interface, PCWSTR};
 
 use crate::{Gpu, Result};
@@ -47,21 +61,163 @@ impl TargetWindow {
         // SAFETY: IsIconic accepts any handle value.
         unsafe { IsIconic(self.0) }.as_bool()
     }
+
+    /// Where the client area sits inside the image WGC captures, in pixels.
+    ///
+    /// WGC captures the window's visible frame (DWM's "extended frame
+    /// bounds", which excludes the invisible resize border). The client area
+    /// is the part the game draws into. None if the window is gone.
+    fn client_in_frame(&self) -> Option<Rect> {
+        let mut frame = RECT::default();
+        // SAFETY: `frame` is a writable RECT and the size matches it. A stale
+        // handle makes the call fail; it doesn't cause undefined behaviour.
+        unsafe {
+            DwmGetWindowAttribute(
+                self.0,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut frame).cast(),
+                size_of::<RECT>() as u32,
+            )
+        }
+        .ok()?;
+        let mut client = RECT::default();
+        // SAFETY: `client` is a writable RECT; stale handles just fail.
+        unsafe { GetClientRect(self.0, &mut client) }.ok()?;
+        let mut origin = POINT::default();
+        // SAFETY: `origin` is a writable POINT; stale handles just fail.
+        if !unsafe { ClientToScreen(self.0, &mut origin) }.as_bool() {
+            return None;
+        }
+        Some(Rect {
+            x: origin.x - frame.left,
+            y: origin.y - frame.top,
+            width: client.right - client.left,
+            height: client.bottom - client.top,
+        })
+    }
 }
 
-/// One captured frame: a GPU texture owned by the capture pool. Use it before
-/// the next call to [`WindowCapture::latest_frame`]; the pool reuses it.
+/// A rectangle in pixels. Signed, because Win32 coordinates can be negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// While a window resizes, WGC can deliver a frame or two whose surface lags
+/// behind the new client area. Skip up to this many such frames in a row
+/// (about 1/6 s at 60 fps) before showing a clipped one, so a resize doesn't
+/// recreate our texture once per in-between size.
+const SETTLE_FRAMES: u32 = 10;
+
+/// The part of a captured surface to copy.
+struct Crop {
+    region: D3D11_BOX,
+    /// False if the client area didn't fit and was clipped.
+    complete: bool,
+}
+
+/// The client area, clipped to the content WGC reported and to the surface
+/// itself (they can disagree while the window is resizing). None if nothing
+/// is left, e.g. while the window is minimized.
+fn copy_box(client: Option<Rect>, content: (i32, i32), surface: (u32, u32)) -> Option<Crop> {
+    let (cw, ch) = content;
+    // Without client information, take the whole content.
+    let r = client.unwrap_or(Rect {
+        x: 0,
+        y: 0,
+        width: cw,
+        height: ch,
+    });
+    let clamp = |v: i32, max: u32| v.clamp(0, i32::try_from(max).unwrap_or(i32::MAX)) as u32;
+    let limit_w = surface.0.min(cw.max(0) as u32);
+    let limit_h = surface.1.min(ch.max(0) as u32);
+    let left = clamp(r.x, limit_w);
+    let top = clamp(r.y, limit_h);
+    let right = clamp(r.x.saturating_add(r.width), limit_w);
+    let bottom = clamp(r.y.saturating_add(r.height), limit_h);
+    let complete = client.is_none()
+        || (
+            i64::from(left),
+            i64::from(top),
+            i64::from(right),
+            i64::from(bottom),
+        ) == (
+            i64::from(r.x),
+            i64::from(r.y),
+            i64::from(r.x) + i64::from(r.width),
+            i64::from(r.y) + i64::from(r.height),
+        );
+    (right > left && bottom > top).then_some(Crop {
+        region: D3D11_BOX {
+            left,
+            top,
+            front: 0,
+            right,
+            bottom,
+            back: 1,
+        },
+        complete,
+    })
+}
+
+/// The latest captured frame: the target's client area, in a texture we own.
+/// It is reused for every frame of the same size, so read it before the next
+/// call to [`WindowCapture::latest_frame`].
 pub struct CapturedFrame {
     pub(crate) texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
 }
 
+impl CapturedFrame {
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            // Same format as WGC's frames, so a plain copy works.
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            // The upscale shaders (#13, #14) will read it as an input.
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        // SAFETY: `desc` is fully initialized, no initial data is passed, and
+        // the out-pointer is a live local of the right type.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+        Ok(Self {
+            texture: texture.expect("CreateTexture2D succeeded without a texture"),
+            width,
+            height,
+        })
+    }
+}
+
 pub struct WindowCapture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     device: IDirect3DDevice,
+    d3d: ID3D11Device,
+    context: ID3D11DeviceContext,
+    target: TargetWindow,
+    /// Size of WGC's pool buffers; they are recreated when the window resizes.
     size: SizeInt32,
+    /// Our copy of the client area. Created on the first frame, recreated
+    /// only when the client area changes size.
+    frame: Option<CapturedFrame>,
+    resizes: u32,
+    /// Clipped frames skipped in a row (see [`SETTLE_FRAMES`]).
+    clipped_streak: u32,
 }
 
 impl WindowCapture {
@@ -96,13 +252,20 @@ impl WindowCapture {
             pool,
             session,
             device,
+            d3d: gpu.device.clone(),
+            context: gpu.context.clone(),
+            target,
             size,
+            frame: None,
+            resizes: 0,
+            clipped_streak: 0,
         })
     }
 
-    /// The newest frame since the last call, or None if nothing changed.
-    /// Older queued frames are skipped, so we always show the latest one.
-    pub fn latest_frame(&mut self) -> Result<Option<CapturedFrame>> {
+    /// The newest frame since the last call, or None if nothing changed (or
+    /// the window is minimized). Older queued frames are skipped, so we
+    /// always show the latest one.
+    pub fn latest_frame(&mut self) -> Result<Option<&CapturedFrame>> {
         let mut latest = None;
         // TryGetNextFrame fails (rather than returning null) when the queue
         // is empty, so treat any error as "no more frames".
@@ -115,7 +278,7 @@ impl WindowCapture {
         if content.Width != self.size.Width || content.Height != self.size.Height {
             // The window changed size (e.g. the game switched resolution).
             // Recreate the pool's buffers at the new size; the frame we hold
-            // is still valid for this call.
+            // is still valid until it is dropped at the end of this call.
             self.size = content;
             self.pool
                 .Recreate(&self.device, FORMAT, POOL_BUFFERS, content)?;
@@ -123,12 +286,69 @@ impl WindowCapture {
 
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         // SAFETY: WGC surfaces are backed by D3D11 textures on our device.
-        let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        Ok(Some(CapturedFrame {
-            texture,
-            width: content.Width.max(0) as u32,
-            height: content.Height.max(0) as u32,
-        }))
+        let source: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `desc` is a writable descriptor of the matching type.
+        unsafe { source.GetDesc(&mut desc) };
+
+        let Some(crop) = copy_box(
+            self.target.client_in_frame(),
+            (content.Width, content.Height),
+            (desc.Width, desc.Height),
+        ) else {
+            return Ok(None);
+        };
+        if crop.complete {
+            self.clipped_streak = 0;
+        } else if self.clipped_streak < SETTLE_FRAMES {
+            // Mid-resize: wait for a frame that holds the whole client area.
+            self.clipped_streak += 1;
+            return Ok(None);
+        }
+        let src_box = crop.region;
+        let (width, height) = (src_box.right - src_box.left, src_box.bottom - src_box.top);
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|f| (f.width, f.height) != (width, height))
+        {
+            // Drop the old texture before creating the new one, so VRAM
+            // doesn't briefly hold both.
+            self.frame = None;
+            self.frame = Some(CapturedFrame::new(&self.d3d, width, height)?);
+            self.resizes += 1;
+        }
+        let dest = self.frame.as_ref().expect("frame was created above");
+        // SAFETY: both textures are B8G8R8A8 on the same device, `src_box`
+        // lies inside `source` (clipped by copy_box), and its size equals
+        // `dest`'s, so the copy stays inside both.
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &dest.texture,
+                0,
+                0,
+                0,
+                0,
+                &source,
+                0,
+                Some(&src_box),
+            );
+        }
+        // `frame` (and `source`) drop here, handing the buffer back to WGC.
+        // Our copy was queued on the GPU before that, so it reads the right
+        // contents: the GPU runs commands in order.
+        Ok(Some(dest))
+    }
+
+    /// The last frame returned by [`WindowCapture::latest_frame`], if any.
+    pub fn frame(&self) -> Option<&CapturedFrame> {
+        self.frame.as_ref()
+    }
+
+    /// How many times our frame texture was (re)created. 1 after the first
+    /// frame; it grows only when the client area changes size.
+    pub fn resizes(&self) -> u32 {
+        self.resizes
     }
 }
 
@@ -136,5 +356,63 @@ impl Drop for WindowCapture {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rect, copy_box};
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Option<Rect> {
+        Some(Rect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// The crop as [left, top, right, bottom], plus whether it is complete.
+    fn sides(c: Option<super::Crop>) -> Option<([u32; 4], bool)> {
+        c.map(|c| {
+            let b = c.region;
+            ([b.left, b.top, b.right, b.bottom], c.complete)
+        })
+    }
+
+    #[test]
+    fn borderless_takes_everything() {
+        let b = copy_box(rect(0, 0, 1920, 1080), (1920, 1080), (1920, 1080));
+        assert_eq!(sides(b), Some(([0, 0, 1920, 1080], true)));
+    }
+
+    #[test]
+    fn windowed_drops_title_bar_and_borders() {
+        // A 960x540 client area under a 31 px title bar, 1 px borders.
+        let b = copy_box(rect(1, 31, 960, 540), (962, 572), (962, 572));
+        assert_eq!(sides(b), Some(([1, 31, 961, 571], true)));
+    }
+
+    #[test]
+    fn clipped_to_the_smaller_surface_while_resizing() {
+        // The window grew; this frame's surface is still the old size.
+        let b = copy_box(rect(0, 0, 1920, 1080), (1920, 1080), (960, 540));
+        assert_eq!(sides(b), Some(([0, 0, 960, 540], false)));
+    }
+
+    #[test]
+    fn without_client_info_takes_the_content() {
+        let b = copy_box(None, (800, 600), (832, 608));
+        assert_eq!(sides(b), Some(([0, 0, 800, 600], true)));
+    }
+
+    #[test]
+    fn empty_when_minimized_or_off_surface() {
+        assert_eq!(sides(copy_box(rect(0, 0, 0, 0), (1, 1), (1, 1))), None);
+        assert_eq!(sides(copy_box(rect(0, 0, 10, 10), (0, 0), (0, 0))), None);
+        assert_eq!(
+            sides(copy_box(rect(50, 50, 10, 10), (40, 40), (40, 40))),
+            None
+        );
     }
 }
