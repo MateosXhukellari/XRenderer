@@ -320,7 +320,8 @@ Rules the build enforces:
 finds a window by its exact title, captures it, and shows it unchanged
 (stretched by DXGI; no upscaling yet) in a **click-through overlay**
 covering that window's monitor. `--windowed` shows it in a normal window
-instead. Once a second it prints frames per second, the CPU time of copy +
+instead. A thin **green frame** around the image shows that XRender is
+running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of copy +
 Present, and the added latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
@@ -368,6 +369,10 @@ The pieces, all in `crates/gpu`:
     60 Hz: windowed 33 ms (2 refreshes); overlay 16.5 ms or 33 ms
     (1 or 2 refreshes) depending on the run, likely whether Windows lets
     the full-screen overlay skip composition.
+  - **Green border** (#49): after the copy, `ClearView` paints four thin
+    rectangles along the back buffer's edges, about 6 screen pixels deep
+    whatever the stretch. The back-buffer view it needs is made once and
+    after each resize, so nothing is created per frame.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.

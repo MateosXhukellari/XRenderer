@@ -17,11 +17,17 @@
 //! it (it can be ~13 ms in the future). So the difference is the delay
 //! XRender **adds** over the game showing on its own, in whole refreshes.
 //! All times are on the QPC clock (see `clock.rs`).
+//!
+//! **Running indicator** (#49): a thin green frame is painted over the edges
+//! of every presented image, so the player can see at a glance that XRender
+//! is capturing and showing the game. [`Presenter::set_border`] turns it off.
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11Texture2D};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BOX, ID3D11DeviceContext1, ID3D11RenderTargetView, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_UNSPECIFIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
@@ -39,6 +45,38 @@ use crate::{CapturedFrame, Gpu, OutputWindow, Result};
 /// The flags the swap chain is created with. ResizeBuffers must get the
 /// same ones.
 const FLAGS: i32 = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
+
+/// The running indicator's colour (RGBA, 0-1): a clear green.
+const BORDER_COLOR: [f32; 4] = [0.0, 0.85, 0.3, 1.0];
+/// Border thickness as it appears on screen, in pixels.
+const BORDER_SCREEN_PX: u32 = 6;
+
+/// Four rectangles along the edges of a `width` x `height` image, each
+/// `thickness` pixels deep: top, bottom, left, right.
+fn border_rects(width: u32, height: u32, thickness: u32) -> [RECT; 4] {
+    let (w, h) = (width as i32, height as i32);
+    let t = thickness.min(width / 2).min(height / 2) as i32;
+    let rect = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    [
+        rect(0, 0, w, t),
+        rect(0, h - t, w, h),
+        rect(0, t, t, h - t),
+        rect(w - t, t, w, h - t),
+    ]
+}
+
+/// Thickness in buffer pixels so the border is about `BORDER_SCREEN_PX` on
+/// screen after DXGI stretches the buffer to the window.
+fn border_thickness(buffer_width: u32, window_width: u32) -> u32 {
+    (BORDER_SCREEN_PX * buffer_width)
+        .div_ceil(window_width.max(1))
+        .max(1)
+}
 
 /// Presents remembered for the latency readout. A fixed array, so the frame
 /// loop doesn't allocate. Presents older than this are simply not measured.
@@ -61,6 +99,13 @@ pub struct Presenter {
     height: u32,
     in_flight: [InFlight; IN_FLIGHT],
     next: usize,
+    /// For ClearView, which paints the border.
+    context1: ID3D11DeviceContext1,
+    /// A view of the back buffer to paint into. Made once and after each
+    /// resize (D3D11 keeps it pointing at the current back buffer).
+    target: Option<ID3D11RenderTargetView>,
+    window_width: u32,
+    border: bool,
 }
 
 impl Presenter {
@@ -99,14 +144,38 @@ impl Presenter {
             swap_chain.SetMaximumFrameLatency(1)?;
             swap_chain.GetFrameLatencyWaitableObject()
         };
-        Ok(Self {
+        let mut presenter = Self {
             swap_chain,
             waitable,
             width,
             height,
             in_flight: [InFlight::default(); IN_FLIGHT],
             next: 0,
-        })
+            context1: gpu.context.cast()?,
+            target: None,
+            window_width: window.size().0,
+            border: true,
+        };
+        presenter.target = Some(presenter.make_target(gpu)?);
+        Ok(presenter)
+    }
+
+    /// A render-target view of the back buffer, for painting the border.
+    fn make_target(&self, gpu: &Gpu) -> Result<ID3D11RenderTargetView> {
+        let mut view = None;
+        // SAFETY: the back buffer is a live texture of our swap chain; the
+        // out-pointer is a live local of the right type.
+        unsafe {
+            let back: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
+            gpu.device
+                .CreateRenderTargetView(&back, None, Some(&mut view))?;
+        }
+        Ok(view.expect("CreateRenderTargetView succeeded without a view"))
+    }
+
+    /// Shows or hides the green running indicator (on by default).
+    pub fn set_border(&mut self, on: bool) {
+        self.border = on;
     }
 
     /// Blocks until the queue has room for a frame, or `timeout` passes.
@@ -124,9 +193,12 @@ impl Presenter {
             && frame.width > 0
             && frame.height > 0
         {
-            // SAFETY: no back-buffer references are alive here (we only hold
-            // one inside this function, below), as ResizeBuffers requires.
-            // The flags match the ones the swap chain was created with.
+            // ResizeBuffers fails while any view of the old buffers exists.
+            self.target = None;
+            // SAFETY: no back-buffer references are alive here (the view was
+            // dropped above, and we only hold the buffer itself inside this
+            // function, below), as ResizeBuffers requires. The flags match
+            // the ones the swap chain was created with.
             unsafe {
                 self.swap_chain.ResizeBuffers(
                     0,
@@ -138,6 +210,7 @@ impl Presenter {
             }
             self.width = frame.width;
             self.height = frame.height;
+            self.target = Some(self.make_target(gpu)?);
         }
         // The frame is exactly width x height (capture crops it), and the
         // buffers were resized above, so this copies the whole frame. The
@@ -156,8 +229,16 @@ impl Presenter {
             let back: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
             gpu.context
                 .CopySubresourceRegion(&back, 0, 0, 0, 0, &frame.texture, 0, Some(&src_box));
-            self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
         }
+        if let (true, Some(target)) = (self.border, &self.target) {
+            let t = border_thickness(self.width, self.window_width);
+            let rects = border_rects(self.width, self.height, t);
+            // SAFETY: `target` views our current back buffer and the rects
+            // lie inside it (border_rects clamps them).
+            unsafe { self.context1.ClearView(target, &BORDER_COLOR, Some(&rects)) };
+        }
+        // SAFETY: plain call on our live swap chain.
+        unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()? };
         let Some(captured) = frame.captured else {
             return Ok(());
         };
@@ -209,8 +290,42 @@ impl Drop for Presenter {
 
 #[cfg(test)]
 mod tests {
-    use super::from_100ns;
+    use super::{border_rects, border_thickness, from_100ns};
     use std::time::Duration;
+
+    #[test]
+    fn border_covers_the_edges_without_overlap() {
+        let r = border_rects(960, 540, 3);
+        let sides: Vec<_> = r
+            .iter()
+            .map(|r| (r.left, r.top, r.right, r.bottom))
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                (0, 0, 960, 3),
+                (0, 537, 960, 540),
+                (0, 3, 3, 537),
+                (957, 3, 960, 537)
+            ]
+        );
+    }
+
+    #[test]
+    fn border_never_exceeds_half_the_image() {
+        let r = border_rects(4, 4, 10);
+        assert!(r.iter().all(|r| r.left <= r.right && r.top <= r.bottom));
+    }
+
+    #[test]
+    fn thickness_scales_with_the_stretch() {
+        // 960 wide buffer stretched to 1920: 3 buffer px = 6 screen px.
+        assert_eq!(border_thickness(960, 1920), 3);
+        // Same size: 6 px. Tiny windows still get at least 1 px.
+        assert_eq!(border_thickness(1920, 1920), 6);
+        assert_eq!(border_thickness(100, 0), 600);
+        assert_eq!(border_thickness(1, 1920), 1);
+    }
 
     #[test]
     fn converts_100ns_units() {

@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 use xrender_gpu::{Gpu, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed] [--no-border] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
   --windowed       show the output in a normal window instead of the
                    click-through overlay over the game's monitor
+  --no-border      hide the green frame that shows XRender is running
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -21,6 +22,7 @@ pub struct Args {
     pub window: String,
     pub seconds: Option<u64>,
     pub windowed: bool,
+    pub border: bool,
     pub debug: bool,
 }
 
@@ -30,6 +32,7 @@ impl Args {
             window: "Sekiro".into(),
             seconds: None,
             windowed: false,
+            border: true,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -43,6 +46,7 @@ impl Args {
                     );
                 }
                 "--windowed" => args.windowed = true,
+                "--no-border" => args.border = false,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -151,6 +155,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         w
     };
     let mut presenter = Presenter::new(&gpu, &window, width, height)?;
+    presenter.set_border(args.border);
     if let Some(first) = capture.frame() {
         presenter.present(&gpu, first)?;
     }
@@ -228,6 +233,7 @@ mod tests {
         assert_eq!(a.window, "Sekiro");
         assert_eq!(a.seconds, None);
         assert!(!a.windowed);
+        assert!(a.border);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -239,6 +245,7 @@ mod tests {
             "--seconds",
             "5",
             "--windowed",
+            "--no-border",
             "--no-debug",
         ])
         .unwrap();
@@ -248,6 +255,7 @@ mod tests {
                 window: "Untitled - Notepad".into(),
                 seconds: Some(5),
                 windowed: true,
+                border: false,
                 debug: false
             }
         );
