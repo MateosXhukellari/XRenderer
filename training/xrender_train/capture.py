@@ -325,6 +325,14 @@ def _parse_size(text: str) -> Size:
     return int(m.group(1)), int(m.group(2))
 
 
+def _parse_scale(text: str) -> int | float:
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"scale must be a number like 2 or 1.5, got {text!r}") from None
+    return int(v) if v.is_integer() else v
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--list", action="store_true", help="list GPUs and monitors dxcam can capture, then exit")
@@ -333,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--game", default="sekiro")
     p.add_argument("--window", default="Sekiro", help="the game window's title (or part of it)")
     p.add_argument("--lr-size", type=_parse_size, default=(960, 540))
-    p.add_argument("--scale", type=int, default=2)
+    p.add_argument("--scale", type=_parse_scale, default=2, help="HR = LR x this: 2, or 1.5 for 720p -> 1080p")
     p.add_argument("--settings", default="", help="graphics settings used for both shots")
     p.add_argument("--note", default="", help="what the scenes show")
     p.add_argument("--scenes", type=int, default=None, help="stop after this many saved scenes")
@@ -359,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         game=args.game,
         scale=args.scale,
         lr_size=(lw, lh),
-        hr_size=(lw * args.scale, lh * args.scale),
+        hr_size=(int(lw * args.scale), int(lh * args.scale)),
         settings=args.settings,
         note=args.note,
     )

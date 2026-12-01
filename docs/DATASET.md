@@ -24,9 +24,14 @@ data/sekiro/
 - The folder name is the scene's ID. Use a 4-digit number plus a short slug.
 - `lr.png` and `hr.png` are 8-bit RGB PNGs (an alpha channel is ignored).
   Pixel values are the sRGB values the game wrote to the screen.
-- The prototype pair is **960x540 -> 1920x1080** (2x). HR is the laptop's
-  native screen size, so no DSR is needed. The real target is 720p input;
-  the 2x relationship is what matters for training.
+- HR is always **1920x1080**, the laptop's native screen size, so no DSR is
+  needed. The LR size depends on the game:
+  - **Phantom Blade Zero: 1280x720 -> 1920x1080 (`scale` 1.5).** The game
+    has nothing below 1280x720. 720p is also the real target input. Training
+    can't use 1.5x scenes yet: how the model does 1.5x is DECISIONS #1.
+  - **Sekiro: 960x540 -> 1920x1080 (`scale` 2).**
+- `scale` is 2 or 1.5 (3 and 4 are also accepted). `hr_size` must be exactly
+  `lr_size` times `scale`.
 
 ## scene.json
 
@@ -83,7 +88,8 @@ Before the first session:
 
 1. In Windows, turn **HDR off** and close overlays that draw over the game
    (Steam, GeForce Experience, Discord), so they don't end up in the shots.
-2. **Make sure the game offers 960x540.** A game in exclusive fullscreen
+2. **Make sure the game offers the LR size.** Phantom Blade Zero lists
+   1280x720 already. For Sekiro's 960x540: a game in exclusive fullscreen
    only lists the display modes the screen reports, and many 1080p laptop
    panels have no 960x540 (the test laptop had no exact 2x pair at all). Add it
    in NVIDIA Control Panel: *Display > Change resolution > Customize >
@@ -116,7 +122,8 @@ cd training
 
 Then, for each scene, without leaving the game:
 
-1. Set the game to **960x540**, frame a still view, close the menu, and press
+1. Set the game to the LR size (**1280x720** for Phantom Blade Zero,
+   **960x540** for Sekiro), frame a still view, close the menu, and press
    **F9**. One high beep means the LR shot was taken.
 2. Set the game to **1920x1080** in the menu **without touching the camera**,
    close the menu, and press **F9**. The tool checks the sizes and the
