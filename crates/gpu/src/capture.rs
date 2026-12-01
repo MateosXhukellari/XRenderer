@@ -41,7 +41,7 @@ const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
 /// A top-level window of another program, found by its exact title.
 #[derive(Clone, Copy)]
-pub struct TargetWindow(HWND);
+pub struct TargetWindow(pub(crate) HWND);
 
 impl TargetWindow {
     pub fn find(title: &str) -> Option<Self> {
@@ -170,6 +170,9 @@ pub struct CapturedFrame {
     pub(crate) texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
+    /// When WGC captured it: 100 ns units on the QPC clock. None if this
+    /// Windows build doesn't provide it (older than Windows 10 2004).
+    pub(crate) captured: Option<i64>,
 }
 
 impl CapturedFrame {
@@ -199,6 +202,7 @@ impl CapturedFrame {
             texture: texture.expect("CreateTexture2D succeeded without a texture"),
             width,
             height,
+            captured: None,
         })
     }
 }
@@ -318,7 +322,9 @@ impl WindowCapture {
             self.frame = Some(CapturedFrame::new(&self.d3d, width, height)?);
             self.resizes += 1;
         }
-        let dest = self.frame.as_ref().expect("frame was created above");
+        let captured = frame.SystemRelativeTime().ok().map(|t| t.Duration);
+        let dest = self.frame.as_mut().expect("frame was created above");
+        dest.captured = captured;
         // SAFETY: both textures are B8G8R8A8 on the same device, `src_box`
         // lies inside `source` (clipped by copy_box), and its size equals
         // `dest`'s, so the copy stays inside both.
@@ -337,7 +343,7 @@ impl WindowCapture {
         // `frame` (and `source`) drop here, handing the buffer back to WGC.
         // Our copy was queued on the GPU before that, so it reads the right
         // contents: the GPU runs commands in order.
-        Ok(Some(dest))
+        Ok(Some(&*dest))
     }
 
     /// The last frame returned by [`WindowCapture::latest_frame`], if any.

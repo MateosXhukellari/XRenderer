@@ -314,12 +314,15 @@ Rules the build enforces:
   clippy). rustup installs it automatically inside the repo.
 - Warnings are errors in clippy (`-D warnings`).
 
-### 5.1 The capture -> present spike (#10)
+### 5.1 The capture -> present loop (#10, #11, #12)
 
 `cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10`
-finds a window by its exact title, captures it, and shows it unchanged in
-our own window. It prints frames per second and the CPU time of copy +
-Present once a second.
+finds a window by its exact title, captures it, and shows it unchanged
+(stretched by DXGI; no upscaling yet) in a **click-through overlay**
+covering that window's monitor. `--windowed` shows it in a normal window
+instead. Once a second it prints frames per second, the CPU time of copy +
+Present, and the added latency (below). Stop it with Ctrl+C or
+`--seconds`; hotkeys come with #17.
 
 The pieces, all in `crates/gpu`:
 
@@ -342,18 +345,33 @@ The pieces, all in `crates/gpu`:
   up to 10 such frames in a row are skipped so each resize recreates the
   texture once. The crop math (`copy_box`) has unit tests. When the window
   changes size, WGC's frame pool is recreated too.
-- **`OutputWindow`** (`window.rs`): a plain Win32 window and a non-blocking
-  message pump.
+- **`OutputWindow`** (`window.rs`): our window and a non-blocking message
+  pump. `OutputWindow::overlay` makes a borderless window over the whole
+  monitor, always on top, that **mouse clicks pass through**
+  (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) and that never takes focus
+  (`WS_EX_NOACTIVATE`), so the game underneath keeps the mouse and keyboard.
+  It needs the game in windowed or borderless mode: exclusive fullscreen
+  minimizes when anything else is on top.
 - **`Presenter`** (`present.rs`): a flip-model swap chain, the small set of
   images our window shows in turn. Each frame is copied into the back buffer
   and presented with vsync, and the buffers are resized when the frame size
   changes. Flip-model Present only queues the frame, so the printed CPU time
   is not GPU cost (GPU timestamps are #15).
+  - **Frame pacing:** the swap chain is *waitable* with a maximum frame
+    latency of 1. The loop waits until there is room for one frame
+    (`wait_for_slot`), then takes the newest captured frame and presents
+    it. So at most one frame waits for the screen, and it is the freshest.
+  - **Added latency** (`displayed_latency`): WGC stamps each frame with the
+    vblank (screen refresh) at which DWM, the desktop compositor, shows the
+    game frame. DXGI's frame statistics say at which vblank our copy was
+    shown. The difference is what XRender adds. Measured with Notepad at
+    60 Hz: windowed 33 ms (2 refreshes); overlay 16.5 ms or 33 ms
+    (1 or 2 refreshes) depending on the run, likely whether Windows lets
+    the full-screen overlay skip composition.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: a borderless output window and frame pacing (#12), and any
-upscaling (#13, #14).
+Not done yet: any upscaling (#13, #14), GPU timestamps (#15).
 
 ## 6. Scripts and environment
 

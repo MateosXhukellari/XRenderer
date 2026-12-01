@@ -1,19 +1,24 @@
 //! Our own output window (a plain Win32 window) and the message pump.
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY, WM_QUIT,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, IDC_ARROW, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::Result;
+use crate::{Result, TargetWindow};
 
 /// Report real pixel sizes instead of DPI-scaled ones (the test laptop runs
 /// at 125%, where an unaware process sees 1536x864 instead of 1920x1080).
@@ -26,28 +31,14 @@ pub fn set_dpi_aware() {
 
 pub struct OutputWindow {
     pub(crate) hwnd: HWND,
+    width: u32,
+    height: u32,
 }
 
 impl OutputWindow {
     /// A normal, resizable window whose client area is `width` x `height`.
+    /// Handy for testing with a desktop app.
     pub fn new(title: &str, width: u32, height: u32) -> Result<Self> {
-        let class = w!("XRenderOutput");
-        // SAFETY: GetModuleHandleW(None) returns this executable's handle.
-        let instance = unsafe { GetModuleHandleW(None)? };
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance.into(),
-            // SAFETY: loading a predefined system cursor.
-            hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
-            lpszClassName: class,
-            ..Default::default()
-        };
-        // SAFETY: `wc` is fully initialized and `class` is a static string.
-        // Registering twice fails with "class already exists", which is fine.
-        unsafe { RegisterClassExW(&wc) };
-
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         let mut rect = RECT {
             left: 0,
@@ -57,24 +48,74 @@ impl OutputWindow {
         };
         // SAFETY: `rect` is a valid, writable RECT.
         unsafe { AdjustWindowRectEx(&mut rect, style, false, WINDOW_EX_STYLE(0))? };
-        // SAFETY: the class is registered above, all strings outlive the call.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
-                &HSTRING::from(title),
-                style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                None,
-                None,
-                Some(instance.into()),
-                None,
-            )?
+        let hwnd = create(
+            title,
+            WINDOW_EX_STYLE(0),
+            style,
+            RECT {
+                left: CW_USEDEFAULT,
+                top: CW_USEDEFAULT,
+                right: rect.right - rect.left,
+                bottom: rect.bottom - rect.top,
+            },
+        )?;
+        Ok(Self {
+            hwnd,
+            width,
+            height,
+        })
+    }
+
+    /// The overlay the player sees: a borderless window covering the whole
+    /// monitor the game is on, always on top, and **click-through**: mouse
+    /// and keyboard go to the game underneath, and our window never takes
+    /// focus. Closing it is done from the console (Ctrl+C) for now; hotkeys
+    /// come with #17.
+    pub fn overlay(title: &str, over: TargetWindow) -> Result<Self> {
+        // SAFETY: MonitorFromWindow accepts any handle; NEAREST always
+        // returns a monitor.
+        let monitor = unsafe { MonitorFromWindow(over.0, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
-        Ok(Self { hwnd })
+        // SAFETY: `info` is writable and its cbSize is set as required.
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let m = info.rcMonitor;
+        // LAYERED + TRANSPARENT makes Windows skip us when it decides which
+        // window gets a mouse click. NOACTIVATE keeps the game focused, and
+        // TOOLWINDOW keeps us off the taskbar and Alt-Tab.
+        let ex =
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let hwnd = create(
+            title,
+            ex,
+            WS_POPUP,
+            RECT {
+                left: m.left,
+                top: m.top,
+                right: m.right - m.left,
+                bottom: m.bottom - m.top,
+            },
+        )?;
+        // A layered window is invisible until it gets attributes. Fully
+        // opaque: we only want the click-through, not see-through.
+        // SAFETY: `hwnd` is the window we just created.
+        unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
+        // SAFETY: as above. The return value is the previous visibility.
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        Ok(Self {
+            hwnd,
+            width: (m.right - m.left).max(0) as u32,
+            height: (m.bottom - m.top).max(0) as u32,
+        })
+    }
+
+    /// The client area size in pixels, as created.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// Handles pending window messages. Returns false once the window was
@@ -93,6 +134,45 @@ impl OutputWindow {
         }
         true
     }
+}
+
+/// Registers our window class (once) and creates a window. `r` holds x, y,
+/// width and height (not right/bottom).
+fn create(title: &str, ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, r: RECT) -> Result<HWND> {
+    let class = w!("XRenderOutput");
+    // SAFETY: GetModuleHandleW(None) returns this executable's handle.
+    let instance = unsafe { GetModuleHandleW(PCWSTR::null())? };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wndproc),
+        hInstance: instance.into(),
+        // SAFETY: loading a predefined system cursor.
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
+        lpszClassName: class,
+        ..Default::default()
+    };
+    // SAFETY: `wc` is fully initialized and `class` is a static string.
+    // Registering twice fails with "class already exists", which is fine.
+    unsafe { RegisterClassExW(&wc) };
+    // SAFETY: the class is registered above, all strings outlive the call.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            &HSTRING::from(title),
+            style,
+            r.left,
+            r.top,
+            r.right,
+            r.bottom,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?
+    };
+    Ok(hwnd)
 }
 
 impl Drop for OutputWindow {

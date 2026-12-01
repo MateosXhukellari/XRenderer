@@ -10,13 +10,15 @@
 //! - [`Gpu`]: the D3D11 device, optionally with the debug layer.
 //! - [`TargetWindow`] + [`WindowCapture`]: Windows Graphics Capture of
 //!   another program's window into GPU textures.
-//! - [`OutputWindow`] + [`Presenter`]: our own window and its swap chain.
+//! - [`OutputWindow`] + [`Presenter`]: our own window (a click-through
+//!   overlay over the game, #12) and its paced swap chain.
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
 #![cfg(windows)]
 
 mod capture;
+mod clock;
 mod device;
 mod present;
 mod window;
