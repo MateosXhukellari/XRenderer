@@ -70,7 +70,12 @@ loader + gate report (`training/xrender_train/pairs.py`, `gate.py`,
 Also on `main`: the capture tool (#7, PR #33), fixed after the first real
 run failed (#40). It saved an aligned 960x540 -> 1920x1080 Sekiro pair.
 
-No open PRs. Open issues: #9 (next), #38 (test more games, e.g. Phantom Blade Zero, compare
+Also on `main`: the #10 Rust spike (PR #43). `xrender-runtime` captures a
+window with WGC and presents it in a flip-model window; Notepad ran at a
+steady 60 fps. DECISIONS 4: **keep Rust** for the runtime (owner's choice).
+Not yet tried on Sekiro.
+
+No open PRs. Open issues: #9 (next), #42 (capture checklist for #9), #38 (test more games, e.g. Phantom Blade Zero, compare
 against built-in FSR/XeSS; needs a per-game legal check; not in ROADMAP yet),
 then the M2-M5 issues #10-#27.
 
@@ -105,11 +110,21 @@ The owner may release XRender later; choose between B, C and D before M4.
 
 ## Next steps
 
-1. #9: the owner captures a few dozen varied scenes (no snow, rain or
-   particles; HUD off if possible). Then run
-   `python -m xrender_train.train --data ..\data\sekiro` and read the gate
+1. **First game is switching to Phantom Blade Zero** (owner, 2026-12-01).
+   The owner is playing it and can't replay Sekiro for captures. Before any
+   frames are captured: the per-game legal check from #38 (S-Game's terms,
+   recorded in DECISIONS), and confirm the game can switch to 960x540 and
+   1920x1080 without a restart. ROADMAP/issue wording that names Sekiro
+   (#9, #11, #42) changes only with the owner's OK.
+2. #9: the owner captures scenes while playing (pause, F9 at 960x540, F9 at
+   1920x1080, same settings, HUD and motion blur off). Then run
+   `python -m xrender_train.train --data ..\data\<game>` and read the gate
    report. An FSR 1 comparison isn't built yet, so ask whether to port it.
-2. Then M2: #10, the one-day Rust spike (WGC capture + borderless present).
+3. Code that needs no captures: #11 (capture hardening, texture pool) and
+   #12 (present pass-through with frame pacing).
+4. Optional: install the Windows "Graphics Tools" feature. Without it the
+   D3D debug layer is missing (device creation with DEBUG fails with
+   0x887A002D and the code falls back).
 
 ## Useful commands
 
