@@ -332,8 +332,16 @@ The pieces, all in `crates/gpu`:
 - **`TargetWindow` + `WindowCapture`** (`capture.rs`): Windows Graphics
   Capture. The OS hands us each new frame of the window as a texture (an
   image in GPU memory), with no CPU copy and nothing injected into the game.
-  `latest_frame` drains the queue and keeps only the newest frame. When the
-  window changes size, the frame pool is recreated.
+  `latest_frame` drains the queue and keeps only the newest frame. WGC
+  reuses its textures once a frame is handed back, so the frame's **client
+  area** (the game image, without title bar and borders in windowed mode) is
+  copied on the GPU into a `CapturedFrame` texture we own. That texture is
+  created on the first frame and recreated only when the client area
+  changes size, so the per-frame path creates no GPU resources (#11). While
+  a window resizes, WGC can send a frame or two that lag behind the new size;
+  up to 10 such frames in a row are skipped so each resize recreates the
+  texture once. The crop math (`copy_box`) has unit tests. When the window
+  changes size, WGC's frame pool is recreated too.
 - **`OutputWindow`** (`window.rs`): a plain Win32 window and a non-blocking
   message pump.
 - **`Presenter`** (`present.rs`): a flip-model swap chain, the small set of
@@ -344,8 +352,8 @@ The pieces, all in `crates/gpu`:
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: a borderless output window and frame pacing (#12), a
-preallocated texture pool (#11), and any upscaling (#13, #14).
+Not done yet: a borderless output window and frame pacing (#12), and any
+upscaling (#13, #14).
 
 ## 6. Scripts and environment
 
