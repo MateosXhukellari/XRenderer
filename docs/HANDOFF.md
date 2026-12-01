@@ -43,8 +43,10 @@ Windows Graphics Capture, HLSL/DXC, and PyTorch with CUDA (setup verified).
   (newer releases changed their PyPI provenance; it pulls in comtypes and
   opencv-python).
 - PyTorch 2.15.0 with the cu132 wheel (pin in `training/requirements-torch.txt`). Train in fp32.
-- Prototype scale is 2x. Resolution pair is 960x540 -> 1920x1080. DECISIONS #1
-  (1.5x vs 2x) stays open until #18.
+- Capture pairs: Phantom Blade Zero 1280x720 -> 1920x1080 (1.5x; the game has
+  nothing below 720p), Sekiro 960x540 -> 1920x1080 (2x). Training still takes
+  only whole-number scales; how the model does 1.5x is DECISIONS #1, now
+  issue #55.
 - Dataset layout is one folder per scene: `data/<game>/NNNN-slug/{lr.png,hr.png,scene.json}`
   (see `docs/DATASET.md`).
 - CI (GitHub Actions): Rust fmt/clippy/test on Ubuntu + Windows, plus pytest
@@ -75,9 +77,29 @@ window with WGC and presents it in a flip-model window; Notepad ran at a
 steady 60 fps. DECISIONS 4: **keep Rust** for the runtime (owner's choice).
 Not yet tried on Sekiro.
 
-No open PRs. Open issues: #9 (next), #42 (capture checklist for #9), #38 (test more games, e.g. Phantom Blade Zero, compare
-against built-in FSR/XeSS; needs a per-game legal check; not in ROADMAP yet),
-then the M2-M5 issues #10-#27.
+## Status (2026-12-01)
+
+- **First game is now Phantom Blade Zero** (#45). The owner plays it and
+  can't replay Sekiro. Legal check done: option A, private only (#46).
+- PBZ captures are **1280x720 -> 1920x1080, scale 1.5** (#53, PR #54).
+  scene.json, the alignment check and the capture tool accept 1.5;
+  `RealPairs` refuses 1.5x scenes until #55 (DECISIONS #1) is decided.
+- PBZ also runs as administrator: capture from an admin PowerShell.
+- First PBZ capture: `data/phantom-blade-zero/0001-scene` (usable but noisy:
+  idle animation, falling leaves). A second scene with water and clouds was
+  deleted. Lesson: moving things in frame are the main problem; the capture
+  tool only catches camera movement.
+- Shot list for the next sessions (about 40 scenes in 9 groups, slug per
+  group, e.g. `.\capture texture`): a private checklist page the owner has.
+- Runtime: #11 groundwork (PR #47: owns the frame, client-area crop, resize
+  settling), #12 (PR #48: click-through overlay by default, `--windowed`,
+  waitable swap chain, added-latency readout: windowed 33 ms, overlay 16.5
+  or 33 ms) and #49 (PR #50: green running border, `--no-border`) are merged.
+  The owner still has to check the border and click-through on PBZ.
+
+No open PRs. Open issues: #9 and #42 (still worded for Sekiro; reword only
+with the owner's OK), #45 (PBZ switch), #11 (needs a borderless game run),
+#55 (1.5x model), #38, then the M2-M5 issues.
 
 ## Capturing on this machine (solved in #40)
 
@@ -119,19 +141,22 @@ The owner may release XRender later; choose between B, C and D before M4.
 
 ## Next steps
 
-1. **First game is switching to Phantom Blade Zero** (owner, 2026-12-01).
-   The owner is playing it and can't replay Sekiro for captures. Before any
-   frames are captured: the per-game legal check from #38 (S-Game's terms,
-   recorded in DECISIONS), and confirm the game can switch to 960x540 and
-   1920x1080 without a restart. ROADMAP/issue wording that names Sekiro
-   (#9, #11, #42) changes only with the owner's OK.
-2. #9: the owner captures scenes while playing (pause, F9 at 960x540, F9 at
-   1920x1080, same settings, HUD and motion blur off). Then run
-   `python -m xrender_train.train --data ..\data\<game>` and read the gate
-   report. An FSR 1 comparison isn't built yet, so ask whether to port it.
-3. Code that needs no captures: #11 (capture hardening, texture pool) and
-   #12 (present pass-through with frame pacing).
-4. Optional: install the Windows "Graphics Tools" feature. Without it the
+1. The owner captures about 40 PBZ scenes from the shot list (check for a
+   photo mode first: it freezes time). Claude checks each batch: alignment,
+   difference map, and anything that moved.
+2. #55: decide how the model does 1.5x (measure quality and ms/frame on the
+   1660 Ti with real PBZ scenes), then train with
+   `python -m xrender_train.train --data ..\data\phantom-blade-zero` and read
+   the gate report. An FSR 1 comparison isn't built yet, so ask whether to
+   port it.
+3. The owner runs the runtime on PBZ from an admin PowerShell:
+   `cargo run --release -p xrender-runtime -- --window "Phantom Blade" --seconds 15`.
+   Check the green border and click-through. A borderless run closes #11.
+4. #45: propose new wording for #9, #11, #42 and ROADMAP (Sekiro -> PBZ),
+   only with the owner's OK.
+5. Maybe: a capture-tool warning when much of the frame moved between the
+   shots; `data\capture-session.log` is UTF-16 (PowerShell 5.1 Tee-Object).
+6. Optional: install the Windows "Graphics Tools" feature. Without it the
    D3D debug layer is missing (device creation with DEBUG fails with
    0x887A002D and the code falls back).
 
