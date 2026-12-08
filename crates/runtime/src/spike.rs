@@ -110,13 +110,28 @@ impl std::fmt::Display for Timing {
     }
 }
 
+/// "used / budget MB" for [`Gpu::vram`]'s answer, formatted without
+/// allocating.
+struct Vram(Option<(u64, u64)>);
+
+impl std::fmt::Display for Vram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some((used, budget)) => write!(f, "{} / {} MB", used >> 20, budget >> 20),
+            None => f.write_str("n/a"),
+        }
+    }
+}
+
 /// Per-second counters, printed and reset once a second.
 #[derive(Clone, Copy, Default)]
 struct Stats {
     presented: u32,
     /// CPU time of upscale + Present. Both only queue GPU work, so this is
-    /// not GPU cost; GPU timestamps come with #15.
+    /// not GPU cost; `upscale_gpu` is.
     present_cpu: Timing,
+    /// GPU time of the upscale pass, from timestamp queries (#15).
+    upscale_gpu: Timing,
     /// Added latency: the vblank where DWM would have shown the game frame
     /// (WGC's timestamp) -> the vblank where our copy went on screen.
     added: Timing,
@@ -126,6 +141,7 @@ impl Stats {
     fn merge(&mut self, other: Stats) {
         self.presented += other.presented;
         self.present_cpu.merge(other.present_cpu);
+        self.upscale_gpu.merge(other.upscale_gpu);
         self.added.merge(other.added);
     }
 }
@@ -217,10 +233,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         if let Some(d) = presenter.displayed_latency() {
             stats.added.add(d);
         }
+        if let Some(d) = presenter.upscale_gpu_time(&gpu) {
+            stats.upscale_gpu.add(d);
+        }
         if second.elapsed() >= Duration::from_secs(1) {
             println!(
-                "{:>3} fps | upscale+Present CPU: {} | added latency: {}",
-                stats.presented, stats.present_cpu, stats.added,
+                "{:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}",
+                stats.presented,
+                stats.upscale_gpu,
+                stats.present_cpu,
+                stats.added,
+                Vram(gpu.vram()),
             );
             total.merge(stats);
             seconds += 1;
@@ -236,6 +259,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     println!(
         "added latency (game frame's vblank -> ours): {} ({} samples)",
         total.added, total.added.count
+    );
+    println!(
+        "upscale GPU time: {} ({} samples)",
+        total.upscale_gpu, total.upscale_gpu.count
     );
     Ok(())
 }

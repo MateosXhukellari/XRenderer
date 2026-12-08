@@ -42,6 +42,7 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::Interface;
 
 use crate::clock::ticks_to_100ns;
+use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
 use crate::{CapturedFrame, Gpu, OutputWindow, Result};
 
@@ -109,6 +110,8 @@ pub struct Presenter {
     target: ID3D11RenderTargetView,
     output: ID3D11UnorderedAccessView,
     upscaler: Upscaler,
+    /// GPU time of the upscale pass (#15).
+    timer: GpuTimer,
     border: bool,
 }
 
@@ -173,6 +176,7 @@ impl Presenter {
             target: target.expect("CreateRenderTargetView succeeded without a view"),
             output: output.expect("CreateUnorderedAccessView succeeded without a view"),
             upscaler: Upscaler::new(gpu)?,
+            timer: GpuTimer::new(&gpu.device)?,
             border: true,
         })
     }
@@ -193,6 +197,7 @@ impl Presenter {
     /// Upscales `frame` into the back buffer and presents it with vsync.
     /// Frames of any size work; nothing is created per frame.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
+        self.timer.begin(&gpu.context);
         self.upscaler.run(
             gpu,
             &frame.view,
@@ -200,6 +205,7 @@ impl Presenter {
             &self.output,
             (self.width, self.height),
         );
+        self.timer.end(&gpu.context);
         if self.border {
             // The buffer is the window's size, so screen pixels = buffer pixels.
             let t = border_thickness(self.width, self.width);
@@ -225,6 +231,12 @@ impl Presenter {
             self.next = (self.next + 1) % IN_FLIGHT;
         }
         Ok(())
+    }
+
+    /// GPU time of an upscale pass that finished since the last call, if
+    /// its result has arrived (usually a frame or two late). Never waits.
+    pub fn upscale_gpu_time(&mut self, gpu: &Gpu) -> Option<Duration> {
+        self.timer.poll(&gpu.context)
     }
 
     /// Added latency (see the module docs) for the present that DXGI most

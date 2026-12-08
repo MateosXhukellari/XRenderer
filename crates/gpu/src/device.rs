@@ -11,6 +11,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_RLDO_DETAIL, D3D11_RLDO_IGNORE_INTERNAL, D3D11_SDK_VERSION, D3D11CreateDevice,
     ID3D11Debug, ID3D11Device, ID3D11DeviceContext,
 };
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
+};
 use windows::core::Interface;
 
 use crate::Result;
@@ -83,6 +86,22 @@ impl Gpu {
 
     pub fn debug_layer(&self) -> bool {
         self.debug_layer
+    }
+
+    /// Dedicated video memory (on the graphics card): (used by this process,
+    /// budget Windows currently gives it), in bytes, from DXGI. The budget
+    /// shrinks when other programs (the game) need memory; staying under it
+    /// avoids stutter from paging. None on old Windows/drivers.
+    pub fn vram(&self) -> Option<(u64, u64)> {
+        let dxgi: IDXGIDevice = self.device.cast().ok()?;
+        // SAFETY: plain COM getter on our live device.
+        let adapter: IDXGIAdapter3 = unsafe { dxgi.GetAdapter() }.ok()?.cast().ok()?;
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: `info` is a writable struct of the right type; node 0 is
+        // the only GPU node on a single-GPU adapter.
+        unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }
+            .ok()?;
+        Some((info.CurrentUsage, info.Budget))
     }
 }
 
