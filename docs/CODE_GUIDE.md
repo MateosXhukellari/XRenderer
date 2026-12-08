@@ -37,10 +37,10 @@ LR frame (what the game renders)
 | `training/`: synthetic data, model, training, export, budget report | Working, tested |
 | `crates/pack`: model pack reader and validator | Working, tested |
 | `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
-| `crates/runtime`: capture, upscale, present | Captures a window, upscales it with bicubic (#13), presents it. The network is #14 |
+| `crates/runtime`: capture, upscale, present | Captures a window, upscales it with the model (`--pack`, #14) or bicubic (#13), presents it |
 | `crates/gpu`: D3D11, WGC and swap-chain wrappers | Spike-quality (#10); hardened in #11/#12 |
 | `crates/registry`: pack server | Placeholder (#21) |
-| `shaders/`: HLSL | `bicubic.hlsl` (#13); the network is #14 |
+| `shaders/`: HLSL | `bicubic.hlsl` (#13), `conv.hlsl` + `compose.hlsl` (#14) |
 | `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
 | Real Sekiro frames | Capturing (#9) |
 
@@ -336,8 +336,7 @@ click-through and never take focus; at start XRender brings the captured
 window to the front so the game has the keyboard (#68; if Windows refuses,
 it prints "click the game"). A thin **green frame** around the image shows that XRender is
 running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of upscale +
-Present, the upscale pass's GPU time and VRAM use (#15), and the added
-latency (below). Stop it with Ctrl+C or
+Present, and the added latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
 The pieces, all in `crates/gpu`:
@@ -399,20 +398,34 @@ The pieces, all in `crates/gpu`:
   with PyTorch's output to within 1/255, plus a colour-order check (the
   capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
   upscale + Present CPU time about 0.2 ms.
-- **`GpuTimer`** (`timing.rs`, #15): the CPU only queues GPU work, so the
-  GPU time of a pass is measured with D3D11 **timestamp queries** (the GPU
-  writes its own clock before and after the pass). A *disjoint* query says
-  the clock's frequency and drops samples where it jumped. Results arrive a
-  frame or two late, so 4 sets of queries are kept in flight and read
-  without stalling. The runtime prints the upscale pass's GPU time each
-  second, plus **VRAM** used by XRender against the budget Windows gives it
-  (`Gpu::vram`, DXGI `QueryVideoMemoryInfo`). Notepad, 1422x676 -> 1920x1080
-  on the GTX 1660 Ti: bicubic pass **0.62 ms** GPU on average (eager
-  PyTorch: 6.6 ms), 31 MB VRAM of a 5.2 GB budget.
+- **`Network`** (`network.rs`, `shaders/conv.hlsl`, `shaders/compose.hlsl`,
+  #14): the trained model from a pack (`--pack DIR`). Each conv layer is one
+  compute dispatch; the first reads the captured frame with pixel unshuffle
+  (for 1.5x, each 2x2 block as 12 channels), the others read the previous
+  layer's output from a GPU buffer (two buffers, used in turn). `compose`
+  then writes `clamp(bicubic + pixel-shuffled residual, 0, 1)` into the
+  back buffer. Each conv thread computes 16 output channels for 2x2
+  positions, from an 18x18 input tile its 8x8 group shares in on-chip
+  memory (4 input channels at a time); the weights are reordered at load so
+  those 16 channels' weights are four float4 loads, each used for all 4
+  positions. `conv_common.hlsli` holds the layer constants and input
+  reads. The presenter uses the network whenever the output
+  size is exactly the frame size times the model's scale (1280x720 ->
+  1920x1080 for 1.5x), else bicubic. `bicubic_common.hlsli` holds the
+  bicubic shared by both shaders. **Golden test** (WARP):
+  `python -m xrender_train.golden` writes 2x and 1.5x packs with an input
+  image and PyTorch's output (`crates/gpu/tests/golden`); the GPU matches
+  within 1/255. **Speed** (#67): `cargo test --release -p xrender-gpu
+  bench_passes -- --ignored --nocapture` times each pass on the real GPU
+  (1280x720 -> 1920x1080, a local pack, after a 3 s warm-up so the GPU is at
+  full clock). Block 32x3: 4.1 ms on the 1660 Ti (was 12.3), at the top of
+  the 2-4 ms budget. Constant-buffer weights were tried and were slower;
+  unrolling much more (32 channels per thread, 8 input channels per wait)
+  takes FXC over 10 minutes.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: the network (#14).
+Not done yet: GPU timestamps (#15); the network in fp16 and within the 2-4 ms budget (#14).
 
 ## 6. Scripts and environment
 
