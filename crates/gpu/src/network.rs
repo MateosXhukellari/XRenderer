@@ -113,8 +113,37 @@ fn constant_buffer<T>(gpu: &Gpu) -> Result<ID3D11Buffer> {
     Ok(b.expect("CreateBuffer succeeded without a buffer"))
 }
 
+/// `n` output channels rounded up to whole blocks of `OC_BLOCK`.
+fn padded(n: usize) -> usize {
+    n.div_ceil(OC_BLOCK as usize) * OC_BLOCK as usize
+}
+
+/// Reorders a conv's weights from the pack's `[out][in][ky][kx]` to the
+/// layout conv.hlsl reads: `[in][ky*3+kx][out padded]`, so a block of
+/// output channels is contiguous for each (input channel, tap). Padding
+/// channels get zero weights.
+fn conv_layout(w: &[f32], in_ch: usize, out_ch: usize) -> Vec<f32> {
+    let pad = padded(out_ch);
+    let mut out = vec![0.0; in_ch * 9 * pad];
+    for oc in 0..out_ch {
+        for ic in 0..in_ch {
+            for k in 0..9 {
+                out[(ic * 9 + k) * pad + oc] = w[(oc * in_ch + ic) * 9 + k];
+            }
+        }
+    }
+    out
+}
+
 /// A structured buffer of `len` floats, optionally filled with `data`.
-fn float_buffer(gpu: &Gpu, len: usize, data: Option<&[f32]>, uav: bool) -> Result<ID3D11Buffer> {
+/// `stride` is 4 (float elements) or 16 (float4 elements).
+fn float_buffer(
+    gpu: &Gpu,
+    len: usize,
+    data: Option<&[f32]>,
+    uav: bool,
+    stride: u32,
+) -> Result<ID3D11Buffer> {
     let bind = if uav {
         D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0
     } else {
@@ -130,7 +159,7 @@ fn float_buffer(gpu: &Gpu, len: usize, data: Option<&[f32]>, uav: bool) -> Resul
         BindFlags: bind as u32,
         CPUAccessFlags: 0,
         MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
-        StructureByteStride: 4,
+        StructureByteStride: stride,
     };
     let init = data.map(|d| D3D11_SUBRESOURCE_DATA {
         pSysMem: d.as_ptr().cast(),
@@ -156,7 +185,7 @@ fn srv(gpu: &Gpu, b: &ID3D11Buffer) -> Result<ID3D11ShaderResourceView> {
 }
 
 fn activations(gpu: &Gpu, len: usize) -> Result<Activations> {
-    let buffer = float_buffer(gpu, len, None, true)?;
+    let buffer = float_buffer(gpu, len, None, true, 4)?;
     let read = srv(gpu, &buffer)?;
     let mut write = None;
     // SAFETY: as for `srv`, with the UAV bind flag.
@@ -178,10 +207,17 @@ impl Network {
         let mut floats = Vec::new();
         let mut layers = Vec::with_capacity(m.layers.len());
         for l in &m.layers {
-            let w_off = floats.len() as u32;
-            floats.extend(pack.tensor_f32(l.weight));
-            let b_off = floats.len() as u32;
-            floats.extend(pack.tensor_f32(l.bias));
+            // Offsets are in float4s (the shader reads float4s).
+            let w_off = (floats.len() / 4) as u32;
+            floats.extend(conv_layout(
+                &pack.tensor_f32(l.weight),
+                l.in_channels as usize,
+                l.out_channels as usize,
+            ));
+            let b_off = (floats.len() / 4) as u32;
+            let mut bias = pack.tensor_f32(l.bias);
+            bias.resize(padded(l.out_channels as usize), 0.0);
+            floats.extend(bias);
             layers.push(LayerInfo {
                 in_ch: l.in_channels,
                 out_ch: l.out_channels,
@@ -190,7 +226,8 @@ impl Network {
                 relu: l.activation == Activation::Relu,
             });
         }
-        let weights = float_buffer(gpu, floats.len(), Some(&floats), false)?;
+        // Every layer's block is a multiple of 8 floats, so this is whole float4s.
+        let weights = float_buffer(gpu, floats.len(), Some(&floats), false, 16)?;
         Ok(Self {
             name: m.name.clone(),
             unshuffle: m.model.unshuffle,
@@ -325,7 +362,7 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
-    use super::Network;
+    use super::{Network, conv_layout};
     use crate::Gpu;
     use crate::testutil::{read_rgba, rgba_texture, src_texture};
     use std::path::PathBuf;
@@ -389,6 +426,18 @@ mod tests {
     #[test]
     fn matches_pytorch_one_and_a_half() {
         check("1.5x");
+    }
+
+    #[test]
+    fn reorders_weights_by_input_channel_and_tap() {
+        // 1 input channel, 2 outputs: w[oc][0][k] = oc * 10 + k.
+        let w: Vec<f32> = (0..2)
+            .flat_map(|oc| (0..9).map(move |k| (oc * 10 + k) as f32))
+            .collect();
+        let r = conv_layout(&w, 1, 2);
+        assert_eq!(r.len(), 9 * 8); // padded to 8 outputs
+        assert_eq!(&r[..3], &[0.0, 10.0, 0.0]); // tap 0: oc 0, oc 1, padding
+        assert_eq!(&r[8..10], &[1.0, 11.0]); // tap 1
     }
 
     #[test]
