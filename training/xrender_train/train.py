@@ -12,6 +12,7 @@ Always trains in fp32: GTX 16xx cards have known fp16 problems in PyTorch.
 """
 
 import argparse
+import math
 import sys
 import time
 from dataclasses import dataclass
@@ -24,13 +25,13 @@ from .data import SyntheticPairs
 from .gate import load_checked, report, score_scenes
 from .metrics import psnr
 from .pairs import RealPairs, split_scenes
-from .model import ResidualUpscaler, bicubic
+from .model import ResidualUpscaler, bicubic, norm_scale
 
 
 @dataclass
 class TrainConfig:
-    scale: int = 2
-    channels: int = 16
+    scale: float = 2.0  # synthetic data only; real scenes carry their own (2 or 1.5)
+    channels: int = 16  # 1.5x: use 32 (DECISIONS #1: block 32x3)
     depth: int = 3
     steps: int = 2000
     batch: int = 32
@@ -66,7 +67,7 @@ def evaluate(model: ResidualUpscaler, val: SyntheticPairs, device: torch.device)
     """Return (bicubic PSNR, model PSNR) on the full validation images."""
     model.eval()
     lr, hr = val.lr.to(device), val.hr.to(device)
-    border = model.scale * 2
+    border = math.ceil(model.scale * 2)
     out = (
         psnr(bicubic(lr, model.scale), hr, border),
         psnr(model(lr), hr, border),
@@ -89,10 +90,10 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
             n = len(scores)
             return sum(x.psnr_bicubic for x in scores) / n, sum(x.psnr_model for x in scores) / n
     else:
-        train_set = SyntheticPairs(cfg.train_images, cfg.hr_size, cfg.scale, seed=cfg.seed)
+        scale = norm_scale(cfg.scale)
+        train_set = SyntheticPairs(cfg.train_images, cfg.hr_size, scale, seed=cfg.seed)
         # Different seed range, so the validation images are never trained on.
-        val_set = SyntheticPairs(cfg.val_images, cfg.hr_size, cfg.scale, seed=cfg.seed + 10_000)
-        scale = cfg.scale
+        val_set = SyntheticPairs(cfg.val_images, cfg.hr_size, scale, seed=cfg.seed + 10_000)
 
         def validate(m: ResidualUpscaler) -> tuple[float, float]:
             return evaluate(m, val_set, device)

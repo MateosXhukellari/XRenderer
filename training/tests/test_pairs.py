@@ -121,11 +121,28 @@ def test_alignment_check_at_one_and_a_half():
     assert (dy, dx) == (2, 0)
 
 
-def test_real_pairs_refuses_one_and_a_half(tmp_path):
+def test_real_pairs_one_and_a_half_crops_line_up(tmp_path):
     lr, hr = fake_pair_15(0, lr_w=32, lr_h=16)
-    write_scene(tmp_path / "s", SceneMeta(game="pbz", scale=1.5, lr_size=(32, 16), hr_size=(48, 24)), lr, hr)
-    with pytest.raises(ValueError, match="DECISIONS #1"):
-        RealPairs([load_scene(tmp_path / "s")], seed=0)
+    write_scene(tmp_path / "s", SceneMeta(game="t", scale=1.5, lr_size=(32, 16), hr_size=(48, 24)), lr, hr)
+    pairs = RealPairs([load_scene(tmp_path / "s")], seed=0)
+    assert pairs.scale == 1.5
+    x, y = pairs.batch(4, 8)
+    assert x.shape == (4, 3, 8, 8) and y.shape == (4, 3, 12, 12)
+    # Each LR crop is the area downscale of its HR crop (even offsets).
+    small = torch.nn.functional.adaptive_avg_pool2d(y, (8, 8))
+    assert (small - x).abs().max() <= 1 / 255 + 1e-6
+    with pytest.raises(ValueError, match="multiple of 2"):
+        pairs.batch(1, 7)
+
+
+def test_train_on_one_and_a_half_scenes(tmp_path):
+    for i in range(4):
+        lr, hr = fake_pair_15(i, lr_w=32, lr_h=24)
+        write_scene(tmp_path / f"{i:04d}-s", SceneMeta(game="t", scale=1.5, lr_size=(32, 24), hr_size=(48, 36)), lr, hr)
+    cfg = TrainConfig(data=str(tmp_path), channels=8, steps=20, batch=4, lr_crop=8, device="cpu", log_every=1000)
+    r = train(cfg, log=lambda *_: None)
+    assert r.model.scale == 1.5
+    assert "| **mean** |" in r.report
 
 
 def test_load_checked_skips_misaligned(tmp_path):

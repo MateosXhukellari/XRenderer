@@ -4,10 +4,10 @@
         lr.png       the game rendered at the low resolution (e.g. 960x540)
         hr.png       the same view rendered at scale x that (e.g. 1920x1080)
 
-`scale` is 2 or 1.5 (Phantom Blade Zero can't go below 720p, so its pair is
-1280x720 -> 1920x1080). Training only handles whole-number scales so far; how
-the model does 1.5x is DECISIONS #1.
         scene.json   sizes, settings and notes
+
+`scale` is 2 or 1.5 (1280x720 -> 1920x1080). For 1.5x the model maps each
+2x2 LR block to a 3x3 HR block (DECISIONS #1), so LR sizes must be even.
 
 Unlike the synthetic pairs, LR is not computed from HR here. Both images are
 real renders, so they differ in aliasing and detail the way the player's
@@ -29,6 +29,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .data import make_lr, random_pair_crop
+from .model import norm_scale
 
 SCENE_VERSION = 1
 SCENE_FILE = "scene.json"
@@ -195,13 +196,7 @@ class RealPairs:
         scales = {s.meta.scale for s in scenes}
         if len(scales) != 1:
             raise ValueError(f"scenes mix scales {sorted(scales)}")
-        self.scale = scales.pop()
-        if not float(self.scale).is_integer():
-            raise ValueError(
-                f"scenes are {self.scale}x; training only supports whole-number scales so far "
-                "(how the model does 1.5x is DECISIONS #1)"
-            )
-        self.scale = int(self.scale)
+        self.scale = norm_scale(scales.pop())
         self.scenes = scenes
         self._gen = torch.Generator().manual_seed(seed)
 

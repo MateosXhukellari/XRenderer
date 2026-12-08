@@ -3,8 +3,9 @@
 The format is specified in docs/PACK_FORMAT.md. Keep the two in sync, along
 with crates/pack (the Rust parser).
 
-Regenerate the Rust conformance fixture (from training/):
+Regenerate the Rust conformance fixtures (from training/):
     python -m xrender_train.export --fixture ../crates/pack/tests/fixtures/tiny
+    python -m xrender_train.export --fixture ../crates/pack/tests/fixtures/tiny-1.5 --scale 1.5
 """
 
 import argparse
@@ -19,7 +20,7 @@ import torch
 from .model import ResidualUpscaler
 
 FORMAT = "xrender-pack"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # v2: model.unshuffle/shuffle replace model.scale (1.5x, #55)
 ALIGN = 16  # every tensor starts at a multiple of 16 bytes in weights.bin
 
 
@@ -65,7 +66,8 @@ def build_pack(model: ResidualUpscaler, name: str, game: str, tier: int = 0) -> 
         "tier": tier,
         "model": {
             "arch": "residual_pixel_shuffle",
-            "scale": model.scale,
+            "unshuffle": model.unshuffle,  # scale = shuffle / unshuffle
+            "shuffle": model.shuffle,
             "in_channels": 3,
             "padding": "replicate",
             "upsample": {"kind": "bicubic", "a": -0.75, "align_corners": False},
@@ -97,13 +99,13 @@ def export_pack(model: ResidualUpscaler, out_dir: Path, name: str, game: str, ti
     return manifest
 
 
-def fixture_model() -> ResidualUpscaler:
+def fixture_model(scale: int | float = 2) -> ResidualUpscaler:
     """A tiny model with deterministic weights that are exactly representable in fp16.
 
     Element k of each tensor (in flattened order) is ((k + 7*layer) % 17 - 8) / 16,
     plus 1/64 for biases. The Rust conformance test recomputes these values.
     """
-    m = ResidualUpscaler(scale=2, channels=4, depth=3)
+    m = ResidualUpscaler(scale=scale, channels=4, depth=3)
     with torch.no_grad():
         for li, conv in enumerate(m.convs):
             for t, extra in ((conv.weight, 0.0), (conv.bias, 1 / 64)):
@@ -116,8 +118,11 @@ def fixture_model() -> ResidualUpscaler:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--fixture", type=Path, required=True, help="write the conformance fixture pack here")
+    p.add_argument("--scale", type=float, default=2.0, help="2 (fixtures/tiny) or 1.5 (fixtures/tiny-1.5)")
     args = p.parse_args(argv)
-    export_pack(fixture_model(), args.fixture, name="conformance-tiny", game="test")
+    m = fixture_model(args.scale)
+    name = "conformance-tiny" if m.scale == 2 else f"conformance-tiny-{m.scale}x"
+    export_pack(m, args.fixture, name=name, game="test")
     print(f"wrote {args.fixture}")
     return 0
 

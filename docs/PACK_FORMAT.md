@@ -1,11 +1,12 @@
-# Model pack format (v1)
+# Model pack format (v2)
 
 A model pack is everything the runtime needs to run one upscaler model.
 Keep this file in sync with:
 
 - `training/xrender_train/export.py`: the writer (Python).
 - `crates/pack`: the reader and validator (Rust).
-- `crates/pack/tests/fixtures/tiny`: the conformance fixture.
+- `crates/pack/tests/fixtures/tiny` (2x) and `tiny-1.5` (1.5x): the
+  conformance fixtures.
 
 Change all four in the same commit. Any change that an old reader would
 misread requires bumping `format_version`. The format must not depend on the
@@ -20,7 +21,7 @@ A pack is a directory containing:
 | `manifest.json` | UTF-8 JSON, described below. At most 1 MiB. |
 | `weights.bin` | All tensors as **fp16, little-endian**, at the offsets the manifest gives. At most 64 MiB. |
 
-Signing is **not** part of v1. v1 only checks integrity (the sha256 of
+Signing is **not** part of v2. v2 only checks integrity (the sha256 of
 `weights.bin`). Signatures come with distribution (M4).
 
 ## manifest.json
@@ -30,13 +31,14 @@ Example (the conformance fixture, abridged):
 ```json
 {
   "format": "xrender-pack",
-  "format_version": 1,
+  "format_version": 2,
   "name": "conformance-tiny",
   "game": "test",
   "tier": 0,
   "model": {
     "arch": "residual_pixel_shuffle",
-    "scale": 2,
+    "unshuffle": 1,
+    "shuffle": 2,
     "in_channels": 3,
     "padding": "replicate",
     "upsample": { "kind": "bicubic", "a": -0.75, "align_corners": false }
@@ -63,11 +65,11 @@ Example (the conformance fixture, abridged):
 | Field | Meaning |
 |---|---|
 | `format` | Always `"xrender-pack"`. |
-| `format_version` | `1`. Readers reject versions they don't know. |
+| `format_version` | `2`. Readers reject versions they don't know. v1 had `model.scale` (integer only) instead of `unshuffle`/`shuffle`; v2 adds 1.5x (#55). |
 | `name`, `game` | Free text identifiers. |
 | `tier` | Quality tier, `0` = the cheapest. The governor uses it later (#16). |
-| `model.arch` | `"residual_pixel_shuffle"`, the only architecture in v1 (see "Forward pass" below). |
-| `model.scale` | The integer upscale factor `S`, from 2 to 4. |
+| `model.arch` | `"residual_pixel_shuffle"`, the only architecture in v2 (see "Forward pass" below). |
+| `model.unshuffle`, `model.shuffle` | `u` and `s`: each `u x u` block of input pixels becomes one `s x s` block of output pixels, so the scale is `s / u`. Allowed: `1/2` (2x), `1/3` (3x), `1/4` (4x), `2/3` (1.5x, 720p -> 1080p; DECISIONS #1). |
 | `model.in_channels` | `3` (RGB). |
 | `model.padding` | `"replicate"`: reads outside the image clamp to the nearest edge pixel. |
 | `model.upsample` | The base upsampler: `bicubic`, `a = -0.75`, `align_corners = false` (PyTorch's bicubic). |
@@ -100,19 +102,25 @@ value is the stored 8-bit colour divided by 255, i.e. display-encoded sRGB in
 [0, 1], **not** linearised. The model was trained on these values.
 
 ```
-base = bicubic_upscale(x, S)                  # (3, H*S, W*S)
-h = x
+# u = model.unshuffle, s = model.shuffle; H and W must be divisible by u
+base = bicubic_upscale(x, to H*s/u x W*s/u)   # (3, H*s/u, W*s/u)
+h[c*u*u + i*u + j, y, x] = x[c, y*u + i, x*u + j]          # pixel unshuffle (u = 1: h = x)
 for each layer L:
-    h = conv2d(h, L.weight, L.bias, padding = replicate)   # computed at H x W
+    h = conv2d(h, L.weight, L.bias, padding = replicate)   # computed at H/u x W/u
     if L.activation == relu: h = max(h, 0)
-# the last layer has 3*S*S output channels
-residual[c, y*S + i, x*S + j] = h[c*S*S + i*S + j, y, x]   # pixel shuffle
+# the last layer has 3*s*s output channels
+residual[c, y*s + i, x*s + j] = h[c*s*s + i*s + j, y, x]   # pixel shuffle
 out = clamp(base + residual, 0, 1)
 ```
 
+For 1.5x (u = 2, s = 3) the convs run on 640x360 positions for a 1280x720
+input, each seeing a 2x2 block of input pixels as 12 channels and producing
+a 3x3 block of output pixels (27 channels).
+
 Bicubic is PyTorch's `F.interpolate(mode="bicubic", align_corners=False)`:
 
-- For output pixel `d`, the source coordinate is `s = (d + 0.5) / S - 0.5`.
+- For output pixel `d`, the source coordinate is
+  `(d + 0.5) * in_size / out_size - 0.5`.
 - It takes 4 taps at `floor(s) - 1 … floor(s) + 2`, with indices clamped to
   `[0, size-1]`.
 - It uses the cubic convolution kernel with `a = -0.75`, applied separably
@@ -122,9 +130,9 @@ The result is *not* clamped before the residual is added.
 
 Constraints the reader checks:
 
-- The first layer's `in_channels` is `model.in_channels`.
+- The first layer's `in_channels` is `model.in_channels * u * u`.
 - Each layer's `in_channels` equals the previous layer's `out_channels`.
-- The last layer's `out_channels` is `3 * S * S`.
+- The last layer's `out_channels` is `3 * s * s`.
 
 ## Validation
 
@@ -144,7 +152,8 @@ these hold:
 ## Conformance
 
 - `crates/pack/tests/fixtures/tiny` is written by
-  `python -m xrender_train.export --fixture ../crates/pack/tests/fixtures/tiny`
+  `python -m xrender_train.export --fixture ../crates/pack/tests/fixtures/tiny`,
+  and `tiny-1.5` by the same with `--fixture .../tiny-1.5 --scale 1.5`
   (run from `training/`). Its weights follow a known formula, which the Rust
   test recomputes.
 - `training/tests/test_export.py` fails if the exporter's output no longer

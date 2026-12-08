@@ -89,3 +89,14 @@ def test_decode_png_16bit_grey_becomes_8bit_rgb():
 def test_center_crop_rejects_small():
     with pytest.raises(ValueError):
         textures.center_crop(torch.zeros(3, 10, 10, dtype=torch.uint8), 20, 5)
+
+
+def test_rescale_to_one_and_a_half(tmp_path):
+    get, _ = fake_api(n=2)
+    textures.fetch(tmp_path / "2x", count=2, seed=0, get=get, log=lambda _: None)
+    assert textures.rescale(tmp_path / "2x", tmp_path / "15", 1.5, log=lambda _: None) == 2
+    scenes = load_checked(tmp_path / "15", log=lambda _: None)
+    s = scenes[0]
+    assert s.meta.scale == 1.5 and tuple(s.lr.shape) == (3, 720, 1280)
+    assert "CC0" in s.meta.note and "1280x720" in s.meta.settings
+    assert textures.rescale(tmp_path / "2x", tmp_path / "15", 1.5, log=lambda _: None) == 0  # resumes

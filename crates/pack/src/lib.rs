@@ -1,4 +1,4 @@
-//! Model pack format v1: `manifest.json` + `weights.bin`.
+//! Model pack format v2: `manifest.json` + `weights.bin`.
 //!
 //! The format is specified in `docs/PACK_FORMAT.md`; keep the two in sync,
 //! along with the Python exporter (`training/xrender_train/export.py`).
@@ -15,7 +15,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 pub const FORMAT: &str = "xrender-pack";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+/// The (unshuffle, shuffle) pairs the format allows: 2x, 3x, 4x and 1.5x.
+pub const BLOCKS: [(u32, u32); 4] = [(1, 2), (1, 3), (1, 4), (2, 3)];
 /// Every tensor starts at a multiple of this many bytes in `weights.bin`.
 pub const ALIGN: u64 = 16;
 /// Refuse larger weight files before reading them (tiny models are KBs).
@@ -39,10 +41,21 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct ModelInfo {
     pub arch: String,
-    pub scale: u32,
+    /// Each `unshuffle` x `unshuffle` block of input pixels becomes one
+    /// `shuffle` x `shuffle` block of output pixels: 1 and 2 for 2x, 2 and 3
+    /// for 1.5x (720p -> 1080p).
+    pub unshuffle: u32,
+    pub shuffle: u32,
     pub in_channels: u32,
     pub padding: String,
     pub upsample: Upsample,
+}
+
+impl ModelInfo {
+    /// Output size / input size, e.g. 2.0 or 1.5.
+    pub fn scale(&self) -> f32 {
+        self.shuffle as f32 / self.unshuffle.max(1) as f32
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -210,8 +223,11 @@ fn validate(m: &Manifest, weights: &[u8]) -> Result<(), PackError> {
     if md.arch != "residual_pixel_shuffle" {
         return Err(invalid(format!("unknown model.arch {:?}", md.arch)));
     }
-    if !(2..=4).contains(&md.scale) {
-        return Err(invalid(format!("model.scale {} not in 2..=4", md.scale)));
+    if !BLOCKS.contains(&(md.unshuffle, md.shuffle)) {
+        return Err(invalid(format!(
+            "model.unshuffle/shuffle {}/{} is not one of {BLOCKS:?}",
+            md.unshuffle, md.shuffle
+        )));
     }
     if md.in_channels != 3 {
         return Err(invalid("model.in_channels must be 3 (RGB)"));
@@ -252,7 +268,8 @@ fn validate(m: &Manifest, weights: &[u8]) -> Result<(), PackError> {
         return Err(invalid("no layers"));
     }
     let mut ranges: Vec<(u64, u64, &str)> = Vec::with_capacity(m.layers.len() * 2);
-    let mut prev_out = md.in_channels;
+    // The first conv sees each unshuffle x unshuffle block stacked as channels.
+    let mut prev_out = md.in_channels * md.unshuffle * md.unshuffle;
     for (i, l) in m.layers.iter().enumerate() {
         let ctx = |msg: &str| invalid(format!("layer {i} ({}): {msg}", l.name));
         if l.op != "conv2d" {
@@ -301,10 +318,10 @@ fn validate(m: &Manifest, weights: &[u8]) -> Result<(), PackError> {
         }
         prev_out = l.out_channels;
     }
-    let want_last = md.in_channels * md.scale * md.scale;
+    let want_last = md.in_channels * md.shuffle * md.shuffle;
     if prev_out != want_last {
         return Err(invalid(format!(
-            "last layer outputs {prev_out} channels, expected 3*scale^2 = {want_last}"
+            "last layer outputs {prev_out} channels, expected 3*shuffle^2 = {want_last}"
         )));
     }
 
