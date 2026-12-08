@@ -37,10 +37,10 @@ LR frame (what the game renders)
 | `training/`: synthetic data, model, training, export, budget report | Working, tested |
 | `crates/pack`: model pack reader and validator | Working, tested |
 | `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
-| `crates/runtime`: capture, upscale, present | Captures a window, upscales it with bicubic (#13), presents it. The network is #14 |
+| `crates/runtime`: capture, upscale, present | Captures a window, upscales it with the model (`--pack`, #14) or bicubic (#13), presents it |
 | `crates/gpu`: D3D11, WGC and swap-chain wrappers | Spike-quality (#10); hardened in #11/#12 |
 | `crates/registry`: pack server | Placeholder (#21) |
-| `shaders/`: HLSL | `bicubic.hlsl` (#13); the network is #14 |
+| `shaders/`: HLSL | `bicubic.hlsl` (#13), `conv.hlsl` + `compose.hlsl` (#14) |
 | `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
 | Real Sekiro frames | Capturing (#9) |
 
@@ -395,10 +395,28 @@ The pieces, all in `crates/gpu`:
   with PyTorch's output to within 1/255, plus a colour-order check (the
   capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
   upscale + Present CPU time about 0.2 ms.
+- **`Network`** (`network.rs`, `shaders/conv.hlsl`, `shaders/compose.hlsl`,
+  #14): the trained model from a pack (`--pack DIR`). Each conv layer is one
+  compute dispatch; the first reads the captured frame with pixel unshuffle
+  (for 1.5x, each 2x2 block as 12 channels), the others read the previous
+  layer's output from a GPU buffer (two buffers, used in turn). `compose`
+  then writes `clamp(bicubic + pixel-shuffled residual, 0, 1)` into the
+  back buffer. Each conv thread computes 8 output channels for one
+  position, from a 10x10 input tile its 8x8 group shares in on-chip
+  memory; the weights are reordered at load so those 8 channels' weights
+  are two float4 loads. The presenter uses the network whenever the output
+  size is exactly the frame size times the model's scale (1280x720 ->
+  1920x1080 for 1.5x), else bicubic. `bicubic_common.hlsli` holds the
+  bicubic shared by both shaders. **Golden test** (WARP):
+  `python -m xrender_train.golden` writes 2x and 1.5x packs with an input
+  image and PyTorch's output (`crates/gpu/tests/golden`); the GPU matches
+  within 1/255. Speed so far: block 32x3 on 1422x676 -> 2133x1014 (about
+  720p), about 12.7 ms GPU per frame on the 1660 Ti, still over the 2-4 ms
+  budget; fp16 and fewer sync points are next (#14).
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: the network (#14), GPU timestamps (#15).
+Not done yet: GPU timestamps (#15); the network in fp16 and within the 2-4 ms budget (#14).
 
 ## 6. Scripts and environment
 
