@@ -101,6 +101,31 @@ No open PRs. Open issues: #9 and #42 (still worded for Sekiro; reword only
 with the owner's OK), #45 (PBZ switch), #11 (needs a borderless game run),
 #55 (1.5x model), #38, then the M2-M5 issues.
 
+## Status (2026-12-08)
+
+- Merged: #56 (HANDOFF 2026-12-01), #58 (closes #57): CC0 test data.
+  `python -m xrender_train.textures --out ../data/polyhaven` fetches 40
+  Poly Haven textures (CC0) as 2x scenes, so training can be tested without
+  captures. The owner found capturing ~40 game scenes too slow for now.
+- Model-size sweep on those scenes (DECISIONS 3b): 16x3 +0.30 dB, 32x4
+  +0.37 dB, 64x6 +0.47 dB over bicubic. Bigger barely helps on this data.
+- **Decided: shaders use FXC, Shader Model 5.0, and the runtime stays on
+  D3D11** (DECISIONS "Decided", CLAUDE.md). D3D11 can't run SM 6.x.
+- PR #59 (#13): the runtime upscales with a bicubic compute shader to the
+  overlay's size (any ratio, so PBZ 720p -> 1080p works). Matches PyTorch's
+  bicubic to 1/255 in tests (on WARP, so CI needs no GPU). Notepad: 60 fps,
+  ~0.2 ms CPU. Not yet run on a game. Waiting for "merge #59".
+
+Next:
+1. The owner runs the runtime on PBZ (borderless, 1280x720, admin
+   PowerShell): `cargo run --release -p xrender-runtime -- --window "<PBZ
+   title>" --seconds 30`. Check the image, the green border, click-through
+   and fps. A clean borderless run closes #11.
+2. #14 (the network in HLSL). For PBZ it needs #55 first (how the model does
+   1.5x); a 2x model can be tested on a 960x540 window (e.g. Sekiro or
+   Notepad).
+3. #15 GPU timestamps, to measure the bicubic pass and later the network.
+
 ## Capturing on this machine (solved in #40)
 
 Capture works: start the session once, stay in the game, press F9 at 960x540,
