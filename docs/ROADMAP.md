@@ -24,7 +24,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 - [x] #10 Rust spike: capture a window and present it. Done when: it builds on Windows with cargo, a window is captured into a GPU texture and shown, and we record whether to keep Rust or switch to C++.
 - [ ] #11 Capture hardening. Done when: a borderless Sekiro window is captured with a preallocated texture pool, handles resize, and does no per-frame allocation.
 - [x] #12 Present pass-through. Done when: the output window runs with VSync and frame pacing, and the added latency is measured.
-- [ ] #13 Baseline upscale shader. Done when: an HLSL bicubic/Lanczos compute pass runs in the pipeline.
+- [x] #13 Baseline upscale shader. Done when: an HLSL bicubic/Lanczos compute pass runs in the pipeline.
 - [ ] #14 Run the network in HLSL. Done when: it loads a pack, runs in FP16, and matches the Python output on a golden test.
 - [ ] #15 GPU timing and VRAM readout. Done when: it shows GPU timestamps per pass and the VRAM budget from DXGI.
 
@@ -35,6 +35,7 @@ Issue numbers here match GitHub. Keep this file in sync when issues change.
 - [ ] #18 Scale ratios. Done when: the 1.5x versus 2x decision from DECISIONS.md is implemented.
 - [ ] #19 Benchmark harness. Done when: it logs GPU time, VRAM, temperature and power to CSV and compares configurations.
 - [ ] #20 Memory soak test. Done when: a 1-hour run shows flat RAM and VRAM and a clean live-object report.
+- [ ] #61 Frame generation (after #14). Done when: a `--framegen` flag doubles the presented frame rate of a 30 fps game on a 60 Hz monitor, with GPU cost and added latency measured and recorded in DECISIONS, and interpolation vs. extrapolation decided.
 
 ## M4 Distribution
 
