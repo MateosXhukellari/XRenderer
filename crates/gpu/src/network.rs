@@ -31,6 +31,8 @@ use crate::{Gpu, Result};
 const CONV_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv.cso"));
 const COMPOSE_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.cso"));
 const GROUP: u32 = 8;
+/// Positions per conv.hlsl group along x and y (8x8 threads, 2x2 each).
+const CONV_TILE: u32 = 16;
 /// Output channels per thread in conv.hlsl (`OC_BLOCK`).
 const OC_BLOCK: u32 = 8;
 
@@ -327,8 +329,8 @@ impl Network {
                 );
                 ctx.CSSetUnorderedAccessViews(0, 1, Some([Some(out.write.clone())].as_ptr()), None);
                 ctx.Dispatch(
-                    pos.0.div_ceil(GROUP),
-                    pos.1.div_ceil(GROUP),
+                    pos.0.div_ceil(CONV_TILE),
+                    pos.1.div_ceil(CONV_TILE),
                     l.out_ch.div_ceil(OC_BLOCK),
                 );
                 ctx.CSSetShaderResources(0, Some(&[None, None, None]));
