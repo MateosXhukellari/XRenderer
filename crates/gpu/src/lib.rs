@@ -23,6 +23,7 @@ mod capture;
 mod clock;
 mod device;
 mod present;
+mod timing;
 mod upscale;
 mod window;
 
