@@ -12,7 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// (file in shaders/, entry point, profile)
-const SHADERS: &[(&str, &str, &str)] = &[("bicubic", "main", "cs_5_0")];
+const SHADERS: &[(&str, &str, &str)] = &[
+    ("bicubic", "main", "cs_5_0"),
+    ("conv", "main", "cs_5_0"),
+    ("compose", "main", "cs_5_0"),
+];
+/// Files the shaders `#include`; a change rebuilds them all.
+const INCLUDES: &[&str] = &["bicubic_common.hlsli"];
 
 fn main() {
     println!("cargo:rerun-if-env-changed=XRENDER_FXC");
@@ -27,6 +33,9 @@ fn main() {
             "fxc.exe not found. Install the Windows SDK, or set XRENDER_FXC to the path of fxc.exe"
         )
     });
+    for inc in INCLUDES {
+        println!("cargo:rerun-if-changed={}", shaders.join(inc).display());
+    }
     for (name, entry, profile) in SHADERS {
         let src = shaders.join(format!("{name}.hlsl"));
         println!("cargo:rerun-if-changed={}", src.display());

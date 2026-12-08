@@ -43,7 +43,7 @@ use windows::core::Interface;
 
 use crate::clock::ticks_to_100ns;
 use crate::upscale::Upscaler;
-use crate::{CapturedFrame, Gpu, OutputWindow, Result};
+use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result};
 
 /// The flags the swap chain is created with.
 const FLAGS: i32 = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
@@ -109,6 +109,11 @@ pub struct Presenter {
     target: ID3D11RenderTargetView,
     output: ID3D11UnorderedAccessView,
     upscaler: Upscaler,
+    /// The trained network (#14), if a pack was loaded. Used whenever the
+    /// frame size fits it; otherwise frames fall back to `upscaler`.
+    network: Option<Network>,
+    /// Whether the last frame went through the network.
+    used_network: bool,
     border: bool,
 }
 
@@ -173,8 +178,21 @@ impl Presenter {
             target: target.expect("CreateRenderTargetView succeeded without a view"),
             output: output.expect("CreateUnorderedAccessView succeeded without a view"),
             upscaler: Upscaler::new(gpu)?,
+            network: None,
+            used_network: false,
             border: true,
         })
+    }
+
+    /// Upscale with this network from now on (None: bicubic only).
+    pub fn set_network(&mut self, network: Option<Network>) {
+        self.network = network;
+    }
+
+    /// Whether the last presented frame went through the network (false:
+    /// bicubic, because no pack is loaded or the frame size doesn't fit).
+    pub fn using_network(&self) -> bool {
+        self.used_network
     }
 
     /// Shows or hides the green running indicator (on by default).
@@ -193,13 +211,16 @@ impl Presenter {
     /// Upscales `frame` into the back buffer and presents it with vsync.
     /// Frames of any size work; nothing is created per frame.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
-        self.upscaler.run(
-            gpu,
-            &frame.view,
-            (frame.width, frame.height),
-            &self.output,
-            (self.width, self.height),
-        );
+        let input = (frame.width, frame.height);
+        let output = (self.width, self.height);
+        self.used_network = match &mut self.network {
+            Some(net) => net.run(gpu, &frame.view, input, &self.output, output)?,
+            None => false,
+        };
+        if !self.used_network {
+            self.upscaler
+                .run(gpu, &frame.view, input, &self.output, output);
+        }
         if self.border {
             // The buffer is the window's size, so screen pixels = buffer pixels.
             let t = border_thickness(self.width, self.width);
