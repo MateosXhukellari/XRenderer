@@ -22,13 +22,17 @@
 mod capture;
 mod clock;
 mod device;
+mod network;
 mod present;
+#[cfg(test)]
+mod testutil;
 mod timing;
 mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
 pub use device::Gpu;
+pub use network::Network;
 pub use present::Presenter;
 pub use window::{OutputWindow, set_dpi_aware};
 

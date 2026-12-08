@@ -11,3 +11,4 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 xrender-gpu = { path = "../gpu" }
+xrender-pack = { path = "../pack" }
