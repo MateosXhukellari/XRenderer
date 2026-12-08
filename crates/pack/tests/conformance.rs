@@ -9,8 +9,14 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use xrender_pack::{Activation, Pack, PackError};
 
+fn fixture_dir_named(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny")
+    fixture_dir_named("tiny")
 }
 
 fn fixture_parts() -> (Value, Vec<u8>) {
@@ -36,16 +42,26 @@ fn assert_invalid(r: Result<Pack, PackError>, needle: &str) {
 
 #[test]
 fn python_fixture_loads_and_values_match() {
-    let pack = Pack::load_dir(fixture_dir()).expect("fixture should load");
+    // 2x: unshuffle 1, shuffle 2. 1.5x: each 2x2 block -> 3x3 (12 -> 27 channels).
+    for (dir, scale, chans) in [
+        ("tiny", 2.0, [(3, 4), (4, 4), (4, 12)]),
+        ("tiny-1.5", 1.5, [(12, 4), (4, 4), (4, 27)]),
+    ] {
+        check_fixture(dir, scale, chans);
+    }
+}
+
+fn check_fixture(dir: &str, scale: f32, want_chans: [(u32, u32); 3]) {
+    let pack = Pack::load_dir(fixture_dir_named(dir)).expect("fixture should load");
     let m = &pack.manifest;
-    assert_eq!(m.format_version, 1);
-    assert_eq!(m.model.scale, 2);
+    assert_eq!(m.format_version, 2);
+    assert_eq!(m.model.scale(), scale, "{dir}");
     let chans: Vec<_> = m
         .layers
         .iter()
         .map(|l| (l.in_channels, l.out_channels))
         .collect();
-    assert_eq!(chans, [(3, 4), (4, 4), (4, 12)]);
+    assert_eq!(chans, want_chans, "{dir}");
     assert_eq!(m.layers[0].activation, Activation::Relu);
     assert_eq!(m.layers[2].activation, Activation::None);
 
@@ -74,8 +90,28 @@ fn rejects_truncated_weights() {
 #[test]
 fn rejects_unknown_version() {
     assert_invalid(
-        parse_with(|m, _| m["format_version"] = json!(2)),
+        parse_with(|m, _| m["format_version"] = json!(1)),
         "format_version",
+    );
+}
+
+#[test]
+fn rejects_unsupported_block() {
+    assert_invalid(
+        parse_with(|m, _| m["model"]["unshuffle"] = json!(3)),
+        "unshuffle/shuffle",
+    );
+}
+
+#[test]
+fn rejects_wrong_first_layer_for_block() {
+    // A 2x first layer (3 channels) can't read 2x2-unshuffled input (12).
+    assert_invalid(
+        parse_with(|m, _| {
+            m["model"]["unshuffle"] = json!(2);
+            m["model"]["shuffle"] = json!(3);
+        }),
+        "in_channels",
     );
 }
 

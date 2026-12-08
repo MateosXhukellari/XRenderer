@@ -12,6 +12,7 @@ when" and is still to do.
 """
 
 import argparse
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +39,7 @@ class SceneScore:
 def score_scenes(model: ResidualUpscaler, scenes: list[Scene], device: torch.device) -> list[SceneScore]:
     was_training = model.training
     model.eval()
-    border = model.scale * 2
+    border = math.ceil(model.scale * 2)
     out = []
     for s in scenes:
         lr = to_float(s.lr).unsqueeze(0).to(device)

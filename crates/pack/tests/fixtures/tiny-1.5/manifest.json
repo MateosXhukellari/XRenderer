@@ -1,0 +1,76 @@
+{
+  "format": "xrender-pack",
+  "format_version": 2,
+  "name": "conformance-tiny-1.5x",
+  "game": "test",
+  "tier": 0,
+  "model": {
+    "arch": "residual_pixel_shuffle",
+    "unshuffle": 2,
+    "shuffle": 3,
+    "in_channels": 3,
+    "padding": "replicate",
+    "upsample": {
+      "kind": "bicubic",
+      "a": -0.75,
+      "align_corners": false
+    }
+  },
+  "weights": {
+    "file": "weights.bin",
+    "dtype": "f16",
+    "byte_order": "little",
+    "bytes": 3190,
+    "sha256": "64f512ce6999af684f04d91e2d8ad84267b7bb180fbf147f096b210f4a4c565c"
+  },
+  "layers": [
+    {
+      "name": "conv0",
+      "op": "conv2d",
+      "in_channels": 12,
+      "out_channels": 4,
+      "kernel": 3,
+      "activation": "relu",
+      "weight": {
+        "offset": 0,
+        "count": 432
+      },
+      "bias": {
+        "offset": 864,
+        "count": 4
+      }
+    },
+    {
+      "name": "conv1",
+      "op": "conv2d",
+      "in_channels": 4,
+      "out_channels": 4,
+      "kernel": 3,
+      "activation": "relu",
+      "weight": {
+        "offset": 880,
+        "count": 144
+      },
+      "bias": {
+        "offset": 1168,
+        "count": 4
+      }
+    },
+    {
+      "name": "conv2",
+      "op": "conv2d",
+      "in_channels": 4,
+      "out_channels": 27,
+      "kernel": 3,
+      "activation": "none",
+      "weight": {
+        "offset": 1184,
+        "count": 972
+      },
+      "bias": {
+        "offset": 3136,
+        "count": 27
+      }
+    }
+  ]
+}

@@ -6,19 +6,7 @@ the choice, and the reason (the measurements, if any).
 ## Open
 
 ### 1. Non-integer scale: 720p -> 1080p is 1.5x
-A simple network (for example one ending in a pixel-shuffle layer) upscales by
-an integer factor, like 2x. Options:
-- Upscale 2x to 1440p, then downsample to 1080p. Simple, but wastes about 1.8x
-  the pixels.
-- Bicubic to 1080p first, then a same-resolution "sharpen/correct" network.
-  This fits the residual-over-bicubic design and is the cheapest option, but
-  the network sees blurrier input.
-- Render at 540p and upscale 2x to 1080p. Integer scale, but a much lower
-  input quality.
-- A scale-aware network that takes the fractional sub-pixel offset as input.
-  More complex.
-To measure: quality (PSNR/SSIM plus eyeballing) and ms/frame for each option on
-the 1660 Ti.
+Decided 2026-12-08: the 2x2 -> 3x3 "block" model, 32x3. See "Decided".
 
 ### 2. Capture vs hook
 - **External capture (WGC)**: no game modification and lower anti-cheat and
@@ -146,6 +134,29 @@ expect a bigger model to rescue a weak result.
   PARAWULIN/S-GAME names or art in the app. Packs for this game can't be
   shared later without PARAWULIN's consent (option B). Findings are in
   "Legal findings: Phantom Blade Zero" above.
+- 2026-12-08: **1.5x (720p -> 1080p): the "block" model, 32x3** (#55,
+  DECISIONS #1). 1.5 = 3/2, so each 2x2 block of LR pixels becomes one 3x3
+  block of HR pixels: `pixel_unshuffle(2)` -> 3x3 convs at a quarter of the
+  LR pixels -> `pixel_shuffle(3)`, residual over bicubic. Pack format v2
+  (`unshuffle`/`shuffle`) carries it. Options considered: 2x then downscale
+  to 1080p (1.8x the pixels), bicubic to 1080p then a same-size correction
+  (net runs at 1080p on blurry input), rendering at 540p (low input
+  quality), a scale-aware net (complex). Measured with `scale_study.py` on
+  40 CC0 textures (LR = area downscale to 1280x720, 32 train / 8 val, 4000
+  steps, GTX 1660 Ti; bicubic 33.77 dB; lr 5e-4):
+
+  | Candidate | MACs / LR px | Gain | PyTorch ms (eager, 720p -> 1080p) |
+  |---|---|---|---|
+  | bicubic to 1080p + correct (12x3) | 4,374 | +0.60 dB | 19.9 |
+  | 2x then downscale (16x3) | 4,464 | +1.18 dB | 19.6 |
+  | **block 32x3** | 5,112 | **+1.98 dB** | **9.8** |
+  | block 56x4 | 19,026 | +2.00 dB | 17.4 |
+
+  At about the same MACs, block beats the others by 0.8-1.4 dB at half the
+  time; 4x the MACs adds only +0.02 dB. Through the normal trainer
+  (`--channels 32 --lr-crop 48 --learning-rate 5e-4`) it also gets +1.98 dB;
+  with the default 32-pixel crops only +1.44 dB. Caveat: textures with a
+  computed LR, not game frames (no game captures, owner's choice).
 - 2026-12-08: **Shaders: FXC, Shader Model 5.0, runtime stays on D3D11**
   (#13). D3D11 only runs SM 5.0 bytecode (DXBC); SM 6.x (DXIL, from DXC)
   needs D3D12. Moving to D3D12 would mean rewriting the capture/present code

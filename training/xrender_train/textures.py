@@ -3,10 +3,12 @@
 Usage (from training/):
     python -m xrender_train.textures --out ../data/polyhaven            # 40 scenes
     python -m xrender_train.train --data ../data/polyhaven
+    # 1.5x (1280x720 -> 1920x1080) from those scenes, without downloading again:
+    python -m xrender_train.textures --scale 1.5 --from ../data/polyhaven --out ../data/polyhaven-1.5x
 
 Each scene is one texture's 2k diffuse (colour) map, center-cropped to
-1920x1080. LR is that image box-downscaled 2x to 960x540, the same way the
-synthetic data is made. So the scenes have the same sizes as a Sekiro pair
+1920x1080. LR is that image box-downscaled 2x to 960x540 (or area-averaged
+to 1280x720 with --scale 1.5), the same way the synthetic data is made. So the scenes have the same sizes as a Sekiro pair
 and load with the normal scene loader (docs/DATASET.md).
 
 This is for testing the pipeline without game captures. A computed LR does
@@ -35,13 +37,13 @@ import torch
 from PIL import Image
 
 from .data import make_lr
-from .pairs import SceneMeta, scene_dirs, write_scene
+from .model import norm_scale
+from .pairs import SceneMeta, load_scene, scene_dirs, write_scene
 
 API = "https://api.polyhaven.com"
 USER_AGENT = "xrender-texture-fetch/0.1"
 GAME = "polyhaven"
 HR_SIZE = (1920, 1080)  # (width, height), same as a game's HR frame
-SCALE = 2
 
 # Categories to draw from in turn, so the set mixes surfaces instead of being
 # mostly floors and walls (the two biggest categories).
@@ -101,14 +103,44 @@ def decode_png(data: bytes) -> torch.Tensor:
     return torch.from_numpy(a.copy()).permute(2, 0, 1).contiguous()
 
 
-def make_scene_images(hr_full: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def make_scene_images(hr_full: torch.Tensor, scale: int | float = 2) -> tuple[torch.Tensor, torch.Tensor]:
     """Crop to HR_SIZE and box-downscale. Returns uint8 (LR, HR)."""
     hr = center_crop(hr_full, *HR_SIZE)
-    lr = make_lr(hr.to(torch.float32) / 255.0, SCALE)
+    lr = make_lr(hr.to(torch.float32) / 255.0, scale)
     return (lr * 255.0).round().clamp(0, 255).to(torch.uint8), hr.contiguous()
 
 
-def fetch(out: Path, count: int, seed: int, get: Fetch = http_get, log=print) -> int:
+def scene_meta(lr: torch.Tensor, scale: int | float, note: str) -> SceneMeta:
+    method = "2x box downscale" if scale == 2 else f"area downscale to {lr.shape[-1]}x{lr.shape[-2]}"
+    return SceneMeta(
+        game=GAME,
+        scale=scale,
+        lr_size=(lr.shape[-1], lr.shape[-2]),
+        hr_size=HR_SIZE,
+        settings=f"computed LR: {method} of HR",
+        note=note,
+        captured=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+
+def rescale(src: Path, out: Path, scale: int | float, log=print) -> int:
+    """Rebuild every scene under `src` at another scale from its hr.png.
+    Existing scenes in `out` are kept. Returns the number of new scenes."""
+    scale = norm_scale(scale)
+    written = 0
+    for d in scene_dirs(src):
+        if (out / d.name).exists():
+            log(f"have {d.name}")
+            continue
+        s = load_scene(d)
+        lr, hr = make_scene_images(s.hr, scale)
+        write_scene(out / d.name, scene_meta(lr, scale, s.meta.note), lr, hr)
+        log(f"new  {d.name}")
+        written += 1
+    return written
+
+
+def fetch(out: Path, count: int, seed: int, get: Fetch = http_get, log=print, scale: int | float = 2) -> int:
     """Write up to `count` scenes under `out`. Returns the number of new scenes."""
     out.mkdir(parents=True, exist_ok=True)
     existing = {d.name.split("-", 1)[1]: d for d in scene_dirs(out)}
@@ -130,20 +162,12 @@ def fetch(out: Path, count: int, seed: int, get: Fetch = http_get, log=print) ->
             log(f"skip {asset_id}: md5 mismatch")
             continue
         try:
-            lr, hr = make_scene_images(decode_png(data))
+            lr, hr = make_scene_images(decode_png(data), scale)
         except ValueError as e:
             log(f"skip {asset_id}: {e}")
             continue
         authors = ", ".join(assets[asset_id].get("authors", {})) or "unknown"
-        meta = SceneMeta(
-            game=GAME,
-            scale=SCALE,
-            lr_size=(HR_SIZE[0] // SCALE, HR_SIZE[1] // SCALE),
-            hr_size=HR_SIZE,
-            settings="computed LR: 2x box downscale of HR",
-            note=f"Poly Haven texture {asset_id} by {authors}, CC0 ({entry['url']})",
-            captured=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        )
+        meta = scene_meta(lr, scale, f"Poly Haven texture {asset_id} by {authors}, CC0 ({entry['url']})")
         name = f"{next_num:04d}-{asset_id}"
         write_scene(out / name, meta, lr, hr)
         log(f"new  {name}")
@@ -157,8 +181,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=Path("../data") / GAME)
     p.add_argument("--count", type=int, default=40)
     p.add_argument("--seed", type=int, default=0, help="which textures get picked")
+    p.add_argument("--scale", type=float, default=2.0, help="2 (960x540 LR) or 1.5 (1280x720 LR)")
+    p.add_argument("--from", dest="src", type=Path, help="rebuild these scenes' hr.png instead of downloading")
     args = p.parse_args(argv)
-    n = fetch(args.out, args.count, args.seed)
+    if args.src:
+        n = rescale(args.src, args.out, args.scale)
+    else:
+        n = fetch(args.out, args.count, args.seed, scale=norm_scale(args.scale))
     print(f"{n} new scenes in {args.out}")
     return 0
 

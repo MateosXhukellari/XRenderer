@@ -28,7 +28,8 @@ data/sekiro/
   needed. The LR size depends on the game:
   - **Phantom Blade Zero: 1280x720 -> 1920x1080 (`scale` 1.5).** The game
     has nothing below 1280x720. 720p is also the real target input. Training
-    can't use 1.5x scenes yet: how the model does 1.5x is DECISIONS #1.
+    trains on 1.5x scenes with the 2x2 -> 3x3 block model (DECISIONS #1), so
+    LR sizes must be even.
   - **Sekiro: 960x540 -> 1920x1080 (`scale` 2).**
 - `scale` is 2 or 1.5 (3 and 4 are also accepted). `hr_size` must be exactly
   `lr_size` times `scale`.
@@ -52,7 +53,7 @@ data/sekiro/
 |---|---|---|
 | `version` | int | Always `1`. Readers reject other versions. |
 | `game` | string | Game ID, matches the folder above the scenes. |
-| `scale` | int >= 2 | HR size / LR size. |
+| `scale` | number | HR size / LR size: 2, 3, 4 or 1.5. |
 | `lr_size`, `hr_size` | `[width, height]` | Pixel sizes. `hr_size` must equal `lr_size * scale`, and the PNGs must match. |
 | `settings` | string | Graphics settings used for both shots (free text). |
 | `note` | string | What the scene shows (free text). |
@@ -155,6 +156,8 @@ python -m xrender_train.textures --out ../data/polyhaven --count 40
 
 Each scene is a texture's 2k colour map, center-cropped to 1920x1080 for HR.
 LR is HR box-downscaled 2x to 960x540, so `settings` says "computed LR".
+For 1.5x, rebuild them with LR area-averaged to 1280x720 (no new download):
+`python -m xrender_train.textures --scale 1.5 --from ../data/polyhaven --out ../data/polyhaven-1.5x`.
 Files are checked against Poly Haven's md5. A run can be restarted, and
 existing scenes are kept.
 

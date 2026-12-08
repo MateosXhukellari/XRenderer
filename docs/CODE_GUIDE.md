@@ -75,12 +75,14 @@ real frames (#7, #9).
 ### 3.2 `data.py`: LR/HR pairs and crops
 
 - `make_lr(hr, scale)` makes the low-res version by averaging each `2x2`
-  block of pixels (a **box filter**). This is an assumption: a game rendering
+  block of pixels (a **box filter**; for 1.5x, area averaging down to 2/3). This is an assumption: a game rendering
   at low resolution is usually sharper and more aliased than that. Real
   paired frames replace it later.
 - `random_pair_crop(lr, hr, lr_crop, scale, gen)` cuts the **same region**
   out of both images: a `32x32` LR patch and the matching `64x64` HR patch.
   If the crops weren't aligned, the network would learn to shift the image.
+  For 1.5x the LR crop and its offsets are even, so 2x2 LR blocks line up
+  with 3x3 HR blocks.
 - `SyntheticPairs` generates a pool of images once, then serves random batches
   of crops: LR `(B, 3, 32, 32)` and HR `(B, 3, 64, 64)`.
 
@@ -104,6 +106,15 @@ R, G and B.
    pixels. That is how the network "upscales" while doing all its work at
    the cheap low resolution.
 4. `output = base + residual`.
+
+**1.5x (720p -> 1080p, DECISIONS #1, #55):** `ResidualUpscaler(1.5, 32, 3)`.
+1.5 = 3/2, so each 2x2 block of LR pixels becomes one 3x3 block of HR
+pixels. **Pixel unshuffle** (the reverse of pixel shuffle) first stacks
+each 2x2 block into 12 channels, the convs run at a quarter of the LR
+pixels, and the last conv's 27 channels are shuffled into a 3x3 block. It
+beat "bicubic to 1080p then correct" and "2x then downscale" on quality and
+cost (`scale_study.py`). Recommended training command:
+`train --data ../data/polyhaven-1.5x --channels 32 --lr-crop 48 --learning-rate 5e-4`.
 
 Design details that matter later:
 
@@ -499,7 +510,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | Term | Meaning |
 |---|---|
 | LR / HR | Low resolution (the network's input) / high resolution (the target). |
-| Scale | HR size / LR size. 2x for now (DECISIONS #1 covers 1.5x). |
+| Scale | HR size / LR size: 2x, or 1.5x for 720p -> 1080p (DECISIONS #1). |
 | Bicubic | A fixed upscale formula: each output pixel is a weighted blend of a 4x4 input neighbourhood. |
 | Residual | The correction the network adds on top of bicubic. |
 | Convolution (conv) | Each output pixel is a learned weighted sum of a small neighbourhood (3x3) across all input channels. |

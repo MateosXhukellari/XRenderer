@@ -1,12 +1,13 @@
 {
   "format": "xrender-pack",
-  "format_version": 1,
+  "format_version": 2,
   "name": "conformance-tiny",
   "game": "test",
   "tier": 0,
   "model": {
     "arch": "residual_pixel_shuffle",
-    "scale": 2,
+    "unshuffle": 1,
+    "shuffle": 2,
     "in_channels": 3,
     "padding": "replicate",
     "upsample": {
