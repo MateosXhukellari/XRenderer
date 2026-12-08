@@ -143,6 +143,26 @@ is noise the model can't learn. Scenes are numbered automatically
 (`0001-ashina`, `0002-ashina`, ...). Aim for variety (indoor/outdoor, foliage,
 stone, characters, night/day) over many near-identical views.
 
+## Test scenes from CC0 textures (#57)
+
+To test the pipeline without capturing, fetch textures from Poly Haven
+(CC0: any use, no attribution required) as scenes in the same format:
+
+```
+cd training
+python -m xrender_train.textures --out ../data/polyhaven --count 40
+```
+
+Each scene is a texture's 2k colour map, center-cropped to 1920x1080 for HR.
+LR is HR box-downscaled 2x to 960x540, so `settings` says "computed LR".
+Files are checked against Poly Haven's md5. A run can be restarted, and
+existing scenes are kept.
+
+**This is not game data.** A computed downscale doesn't alias the way a game
+rendering at low resolution does. A model trained on these is a generic
+baseline for testing the loader, gate report and export. It doesn't replace
+real captures (#9, #55).
+
 ## Training and the gate report
 
 ```
