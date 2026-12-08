@@ -12,9 +12,10 @@
 //! activation buffers are created on the first frame and recreated only
 //! when the frame size changes, so a frame allocates nothing.
 //!
-//! Each conv thread computes 8 output channels for one position, from a
-//! 10x10 tile of inputs its 8x8 group shares (see conv.hlsl). Checked
-//! against PyTorch by a golden test on WARP.
+//! Each conv thread computes 16 output channels for 2x2 positions, from a
+//! tile of inputs its 8x8 group shares (see conv.hlsl). Checked against
+//! PyTorch by a golden test on WARP; `bench_passes` times each pass on the
+//! real GPU.
 
 use std::ffi::c_void;
 
@@ -31,10 +32,10 @@ use crate::{Gpu, Result};
 const CONV_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv.cso"));
 const COMPOSE_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.cso"));
 const GROUP: u32 = 8;
-/// Positions per conv.hlsl group along x and y (8x8 threads, 2x2 each).
-const CONV_TILE: u32 = 16;
+/// Positions per conv.hlsl group along x and y (8x8 threads, PX x PY each).
+const CONV_TILE: (u32, u32) = (8 * 2, 8 * 2);
 /// Output channels per thread in conv.hlsl (`OC_BLOCK`).
-const OC_BLOCK: u32 = 8;
+const OC_BLOCK: u32 = 16;
 
 /// `cbuffer Layer` in conv.hlsl.
 #[repr(C)]
@@ -329,8 +330,8 @@ impl Network {
                 );
                 ctx.CSSetUnorderedAccessViews(0, 1, Some([Some(out.write.clone())].as_ptr()), None);
                 ctx.Dispatch(
-                    pos.0.div_ceil(CONV_TILE),
-                    pos.1.div_ceil(CONV_TILE),
+                    pos.0.div_ceil(CONV_TILE.0),
+                    pos.1.div_ceil(CONV_TILE.1),
                     l.out_ch.div_ceil(OC_BLOCK),
                 );
                 ctx.CSSetShaderResources(0, Some(&[None, None, None]));
