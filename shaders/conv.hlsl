@@ -16,8 +16,8 @@ cbuffer Layer : register(b0)
     uint2 size;      // positions: frame size / u
     uint in_ch;
     uint out_ch;
-    uint w_off;      // weights: [out][in][ky][kx] floats from here
-    uint b_off;      // biases: out_ch floats from here
+    uint w_off;      // weights, in float4s: see "Weight layout" below
+    uint b_off;      // biases, in float4s: ocpad floats (zero-padded)
     uint relu;       // 1: max(x, 0) after the conv
     uint first;      // 1: read the frame (with unshuffle), else `src`
     uint unshuffle;  // u
@@ -25,7 +25,13 @@ cbuffer Layer : register(b0)
 };
 
 Texture2D<float4> frame : register(t0);
-StructuredBuffer<float> weights : register(t1);
+// Weight layout (Network::new reorders the pack's [out][in][ky][kx]): for
+// input channel ic and tap k (= ky * 3 + kx), the weights of all output
+// channels, zero-padded to a multiple of 8 (ocpad), are contiguous:
+//     weights[w_off + (ic * 9 + k) * ocpad / 4 + oc / 4][oc % 4]
+// So one block of 8 output channels needs two float4 loads per (ic, k),
+// at the same address for the whole group.
+StructuredBuffer<float4> weights : register(t1);
 StructuredBuffer<float> src : register(t2);
 RWStructuredBuffer<float> dst : register(u0);
 
@@ -65,15 +71,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 tid : SV
     int2 origin = int2(gid.xy) * 8 - 1; // tile (0, 0) is position origin
     uint t = tid.y * 8 + tid.x;          // 0..63
 
-    float acc[OC_BLOCK];
-    [unroll] for (uint o = 0; o < OC_BLOCK; o++)
-        acc[o] = (oc0 + o < out_ch) ? weights[b_off + oc0 + o] : 0.0;
+    uint ocpad4 = (out_ch + OC_BLOCK - 1) / OC_BLOCK * (OC_BLOCK / 4);
+    uint blk = gid.z * 2; // this block's first float4 within a row
+    float4 acc0 = weights[b_off + blk];
+    float4 acc1 = weights[b_off + blk + 1];
 
     for (uint ic = 0; ic < in_ch; ic++)
     {
         // 100 tile values, 64 threads: two rounds.
-        [unroll] for (uint k = t; k < 100; k += 64)
-            tile[k / 10][k % 10] = read_in(ic, origin + int2(k % 10, k / 10));
+        [unroll] for (uint q = t; q < 100; q += 64)
+            tile[q / 10][q % 10] = read_in(ic, origin + int2(q % 10, q / 10));
         GroupMemoryBarrierWithGroupSync();
 
         float v[9];
@@ -81,25 +88,27 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 tid : SV
             [unroll] for (int kx = 0; kx < 3; kx++)
                 v[ky * 3 + kx] = tile[tid.y + ky][tid.x + kx];
 
-        [unroll] for (uint o = 0; o < OC_BLOCK; o++)
+        uint row = w_off + ic * 9 * ocpad4 + blk;
+        [unroll] for (int k = 0; k < 9; k++)
         {
-            uint oc = min(oc0 + o, out_ch - 1); // padding lanes reuse a valid row
-            uint w = w_off + (oc * in_ch + ic) * 9;
-            [unroll] for (int k = 0; k < 9; k++)
-                acc[o] += weights[w + k] * v[k];
+            acc0 += weights[row + k * ocpad4] * v[k];
+            acc1 += weights[row + k * ocpad4 + 1] * v[k];
         }
         GroupMemoryBarrierWithGroupSync();
     }
 
     if (any(id.xy >= size))
         return;
-    [unroll] for (uint o2 = 0; o2 < OC_BLOCK; o2++)
+    if (relu != 0)
     {
-        uint oc = oc0 + o2;
+        acc0 = max(acc0, 0.0);
+        acc1 = max(acc1, 0.0);
+    }
+    float acc[OC_BLOCK] = { acc0.x, acc0.y, acc0.z, acc0.w, acc1.x, acc1.y, acc1.z, acc1.w };
+    [unroll] for (uint o = 0; o < OC_BLOCK; o++)
+    {
+        uint oc = oc0 + o;
         if (oc < out_ch)
-        {
-            float r = (relu != 0) ? max(acc[o2], 0.0) : acc[o2];
-            dst[(oc * size.y + id.y) * size.x + id.x] = r;
-        }
+            dst[(oc * size.y + id.y) * size.x + id.x] = acc[o];
     }
 }
