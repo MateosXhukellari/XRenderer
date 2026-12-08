@@ -336,7 +336,8 @@ click-through and never take focus; at start XRender brings the captured
 window to the front so the game has the keyboard (#68; if Windows refuses,
 it prints "click the game"). A thin **green frame** around the image shows that XRender is
 running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of upscale +
-Present, and the added latency (below). Stop it with Ctrl+C or
+Present, the upscale pass's GPU time and VRAM use (#15), and the added
+latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
 The pieces, all in `crates/gpu`:
@@ -398,6 +399,20 @@ The pieces, all in `crates/gpu`:
   with PyTorch's output to within 1/255, plus a colour-order check (the
   capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
   upscale + Present CPU time about 0.2 ms.
+- **`GpuTimer`** (`timing.rs`, #15): the CPU only queues GPU work, so the
+  GPU time of a pass is measured with D3D11 **timestamp queries** (the GPU
+  writes its own clock before and after the pass). A *disjoint* query says
+  the clock's frequency and drops samples where it jumped. Results arrive a
+  frame or two late, so 4 sets of queries are kept in flight and read
+  without stalling. The runtime prints the upscale pass's GPU time each
+  second, plus **VRAM** used by XRender against the budget Windows gives it
+  (`Gpu::vram`, DXGI `QueryVideoMemoryInfo`). Notepad, 1422x676 -> 1920x1080
+  on the GTX 1660 Ti: bicubic pass **0.62 ms** GPU on average (eager
+  PyTorch: 6.6 ms), 31 MB VRAM of a 5.2 GB budget. The timestamps measure
+  wall time on the GPU, so other programs' GPU work in between (the game,
+  the desktop compositor) is counted too: under load it overstates the
+  pass's cost (#67); `bench_passes` below is the real cost.
+
 - **`Network`** (`network.rs`, `shaders/conv.hlsl`, `shaders/compose.hlsl`,
   #14): the trained model from a pack (`--pack DIR`). Each conv layer is one
   compute dispatch; the first reads the captured frame with pixel unshuffle
@@ -423,9 +438,10 @@ The pieces, all in `crates/gpu`:
   unrolling much more (32 channels per thread, 8 input channels per wait)
   takes FXC over 10 minutes.
 
+
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: GPU timestamps (#15); the network in fp16 and within the 2-4 ms budget (#14).
+Not done yet: the network in fp16 (#14, #67).
 
 ## 6. Scripts and environment
 
