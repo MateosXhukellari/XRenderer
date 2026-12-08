@@ -126,6 +126,43 @@ Next:
    Notepad).
 3. #15 GPU timestamps, to measure the bicubic pass and later the network.
 
+## Status (2026-12-08, later)
+
+- Merged: #59 (#13 bicubic compute shader; ROADMAP ticked here), #60 (docs),
+  #62 (#55 study).
+- **The owner finished Phantom Blade Zero and uninstalled it.** Games on the
+  machine now: **Sekiro and Onimusha**, used only to test the runtime live.
+- **New direction (owner, 2026-12-08): no screenshots or captures from any
+  game.** Training uses open data (CC0 textures, `data/polyhaven*`); games
+  are only for live tests of upscaling and frame generation. Still to
+  reword, **only with the owner's OK**: CLAUDE.md ("a tiny game-specific
+  neural network", "First game"), #9 and #42 (train on captured frames),
+  #45/#38 (per-game captures and legal checks).
+- **Decided: 1.5x uses the "block" model, 32x3** (DECISIONS #1): each 2x2 LR
+  block -> one 3x3 HR block. +1.98 dB over bicubic on CC0 textures at
+  1280x720 -> 1920x1080, about half the cost of the alternatives.
+- **Frame generation** is #61, milestone M3, after #14 (ROADMAP line added).
+
+Open PRs, waiting for "merge #N":
+- **#63** (closes #55): 1.5x in model/training, pack format v2
+  (`unshuffle`/`shuffle`), fixtures `tiny` + `tiny-1.5`, `textures.py
+  --scale 1.5 --from`. Choices made while the owner was away are listed in
+  the PR (v2 bump; trainer defaults unchanged, recommended 1.5x flags
+  `--channels 32 --lr-crop 48 --learning-rate 5e-4`).
+- **#64** (closes #15): GPU time of the upscale pass + VRAM readout. Notepad
+  -> 1080p: bicubic pass 0.62 ms GPU, 31 MB VRAM.
+
+Next:
+1. The owner runs the runtime on Sekiro or Onimusha (borderless/windowed,
+   1280x720, admin PowerShell; exact title from
+   `(Get-Process | ? MainWindowTitle -like "*Sekiro*").MainWindowTitle`):
+   `cargo run --release -p xrender-runtime -- --window "<title>" --seconds 30`.
+   Check image, colours, green border, click-through, fps, GPU ms, VRAM.
+   A clean borderless run closes #11.
+2. #14: run the block model in HLSL (FXC SM 5.0) from a v2 pack, golden
+   test against PyTorch. Starts after #63 merges (needs pack v2).
+3. #61 frame generation after #14.
+
 ## Capturing on this machine (solved in #40)
 
 Capture works: start the session once, stay in the game, press F9 at 960x540,
