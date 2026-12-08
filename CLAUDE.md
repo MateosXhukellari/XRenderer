@@ -5,11 +5,13 @@ Guidance for Claude Code (and humans) working in this repo.
 ## What this is
 
 A Windows-first, third-party game upscaler for low-spec GPUs. The player runs a
-game at a lower render resolution/settings. A tiny game-specific neural network
-then restores sharpness, so the GPU does less work (steadier fps, lower heat)
+game at a lower render resolution/settings. A tiny neural network, trained on
+open images (not game screenshots), then restores sharpness, so the GPU does less work (steadier fps, lower heat)
 with little visible quality loss.
 
-- First game: Sekiro: Shadows Die Twice (DX11, 60 fps cap).
+- Test games: Sekiro: Shadows Die Twice (DX11, 60 fps cap) and Onimusha.
+  Games are only for live tests of upscaling and frame generation: no
+  screenshots or captures of any game, and none in the repo.
 - Test machine: GTX 1660 Ti 6 GB (Turing, **no tensor cores**), Windows 10/11.
 - Windows first; Linux/Vulkan later.
 
@@ -32,8 +34,8 @@ with little visible quality loss.
 
 ## Architecture
 
-- **Offline** (dev machine or server): capture paired frames -> train a
-  per-game CNN (PyTorch) -> quantize -> signed model packs -> registry.
+- **Offline** (dev machine or server): build paired frames from open
+  (CC0) images -> train a CNN (PyTorch) -> quantize -> signed model packs -> registry.
 - **Player PC, every frame**: ingest (window capture) -> upscaler (HLSL compute
   shaders, tiered models) -> present (borderless output window, frame pacing).
 - A **governor** watches frame time and VRAM and picks the quality tier.
@@ -60,7 +62,7 @@ training/        Python 3.12 + PyTorch: data tools, training, export.
 shaders/         HLSL compute shaders (FXC, Shader Model 5.0).
 docs/            ARCHITECTURE, ROADMAP, DECISIONS, PACK_FORMAT.
 scripts/         Dev scripts (PowerShell first).
-data/            Captured frames. GITIGNORED.
+data/            Training data (open images, built pairs). GITIGNORED.
 packs/           Model packs. GITIGNORED (except .gitkeep).
 apps/gui         Tauri settings app (added later).
 ```
