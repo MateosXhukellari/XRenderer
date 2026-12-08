@@ -29,6 +29,9 @@ use xrender_pack::{Activation, Pack};
 use crate::{Gpu, Result};
 
 const CONV_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv.cso"));
+const CONV_CB_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv_cb.cso"));
+/// A constant buffer holds at most 4096 float4s (64 KB).
+const CB_FLOATS: usize = 4096 * 4;
 const COMPOSE_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.cso"));
 const GROUP: u32 = 8;
 /// Output channels per thread in conv.hlsl (`OC_BLOCK`).
@@ -64,9 +67,13 @@ struct ComposeParams {
 struct LayerInfo {
     in_ch: u32,
     out_ch: u32,
+    /// Offsets in float4s into the shared weights buffer.
     w_off: u32,
     b_off: u32,
     relu: bool,
+    /// The layer's weights then biases in a 64 KB constant buffer, if they
+    /// fit (faster on NVIDIA); its bias offset in float4s.
+    cb: Option<(ID3D11Buffer, u32)>,
 }
 
 /// A float buffer the shaders read (SRV) and write (UAV).
@@ -84,6 +91,7 @@ pub struct Network {
     /// The most channels any layer outputs: sizes the activation buffers.
     max_ch: u32,
     conv: ID3D11ComputeShader,
+    conv_cb: ID3D11ComputeShader,
     compose: ID3D11ComputeShader,
     weights: ID3D11ShaderResourceView,
     layer_params: ID3D11Buffer,
@@ -176,6 +184,27 @@ fn float_buffer(
     Ok(b.expect("CreateBuffer succeeded without a buffer"))
 }
 
+/// An immutable 64 KB constant buffer holding `data` (CB_FLOATS floats).
+fn weights_cb(gpu: &Gpu, data: &[f32]) -> Result<ID3D11Buffer> {
+    debug_assert_eq!(data.len(), CB_FLOATS);
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: (data.len() * 4) as u32,
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        ..Default::default()
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr().cast(),
+        SysMemPitch: 0,
+        SysMemSlicePitch: 0,
+    };
+    let mut b = None;
+    // SAFETY: `desc` is fully set (64 KB, the D3D11 maximum); `init` points
+    // at that many live bytes for the duration of the call.
+    unsafe { gpu.device.CreateBuffer(&desc, Some(&init), Some(&mut b))? };
+    Ok(b.expect("CreateBuffer succeeded without a buffer"))
+}
+
 fn srv(gpu: &Gpu, b: &ID3D11Buffer) -> Result<ID3D11ShaderResourceView> {
     let mut v = None;
     // SAFETY: `b` is a live structured buffer with the SRV bind flag; a
@@ -218,12 +247,21 @@ impl Network {
             let mut bias = pack.tensor_f32(l.bias);
             bias.resize(padded(l.out_channels as usize), 0.0);
             floats.extend(bias);
+            let own = &floats[w_off as usize * 4..];
+            let cb = if own.len() <= CB_FLOATS {
+                let mut block = own.to_vec();
+                block.resize(CB_FLOATS, 0.0);
+                Some((weights_cb(gpu, &block)?, b_off - w_off))
+            } else {
+                None
+            };
             layers.push(LayerInfo {
                 in_ch: l.in_channels,
                 out_ch: l.out_channels,
                 w_off,
                 b_off,
                 relu: l.activation == Activation::Relu,
+                cb,
             });
         }
         // Every layer's block is a multiple of 8 floats, so this is whole float4s.
@@ -235,12 +273,22 @@ impl Network {
             max_ch: layers.iter().map(|l| l.out_ch).max().unwrap_or(1),
             layers,
             conv: shader(gpu, CONV_CSO)?,
+            conv_cb: shader(gpu, CONV_CB_CSO)?,
             compose: shader(gpu, COMPOSE_CSO)?,
             weights: srv(gpu, &weights)?,
             layer_params: constant_buffer::<LayerParams>(gpu)?,
             compose_params: constant_buffer::<ComposeParams>(gpu)?,
             buffers: None,
         })
+    }
+
+    /// Tests: force the structured-buffer path for every layer.
+    #[cfg(test)]
+    fn without_constant_buffers(mut self) -> Self {
+        for l in &mut self.layers {
+            l.cb = None;
+        }
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -280,12 +328,16 @@ impl Network {
         let last = self.layers.len() - 1;
 
         for (k, l) in self.layers.iter().enumerate() {
+            let (w_off, b_off) = match &l.cb {
+                Some((_, b)) => (0, *b),
+                None => (l.w_off, l.b_off),
+            };
             let p = LayerParams {
                 size: [pos.0, pos.1],
                 in_ch: l.in_ch,
                 out_ch: l.out_ch,
-                w_off: l.w_off,
-                b_off: l.b_off,
+                w_off,
+                b_off,
                 relu: u32::from(l.relu),
                 first: u32::from(k == 0),
                 unshuffle: self.unshuffle,
@@ -306,8 +358,19 @@ impl Network {
                     0,
                     0,
                 );
-                ctx.CSSetShader(&self.conv, None);
-                ctx.CSSetConstantBuffers(0, Some(&[Some(self.layer_params.clone())]));
+                match &l.cb {
+                    Some((cb, _)) => {
+                        ctx.CSSetShader(&self.conv_cb, None);
+                        ctx.CSSetConstantBuffers(
+                            0,
+                            Some(&[Some(self.layer_params.clone()), Some(cb.clone())]),
+                        );
+                    }
+                    None => {
+                        ctx.CSSetShader(&self.conv, None);
+                        ctx.CSSetConstantBuffers(0, Some(&[Some(self.layer_params.clone())]));
+                    }
+                }
                 ctx.CSSetShaderResources(
                     0,
                     Some(&[Some(frame.clone()), Some(self.weights.clone()), src]),
@@ -377,11 +440,20 @@ mod tests {
         (pack, serde_like::parse(&text))
     }
 
-    /// Runs a golden pack on WARP and compares with PyTorch (within 1/255).
+    /// Runs a golden pack on WARP and compares with PyTorch (within 1/255),
+    /// with weights in constant buffers and, separately, without.
     fn check(name: &str) {
+        check_with(name, false);
+        check_with(name, true);
+    }
+
+    fn check_with(name: &str, structured: bool) {
         let (pack, g) = golden(name);
         let gpu = Gpu::warp().unwrap();
         let mut net = Network::new(&gpu, &pack).unwrap();
+        if structured {
+            net = net.without_constant_buffers();
+        }
         assert_eq!(
             net.output_size(g.width, g.height),
             Some((g.out_width, g.out_height))
@@ -414,7 +486,7 @@ mod tests {
         }
         assert!(
             worst <= 1,
-            "{name}: GPU differs from PyTorch by up to {worst}/255"
+            "{name} (structured: {structured}): GPU differs from PyTorch by up to {worst}/255"
         );
     }
 
