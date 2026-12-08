@@ -37,9 +37,3 @@ float read_at(uint c, int2 p)
     }
     return v;
 }
-
-// Input channel c at position p; outside the image repeats the edge.
-float read_in(uint c, int2 p)
-{
-    return read_at(c, clamp(p, int2(0, 0), int2(size) - 1));
-}
