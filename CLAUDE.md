@@ -57,7 +57,7 @@ crates/runtime   Player-side upscaler process (binary).
 crates/pack      Model pack parsing (manifest.json + weights.bin).
 crates/registry  Pack registry server (axum, binary).
 training/        Python 3.12 + PyTorch: data tools, training, export.
-shaders/         HLSL compute shaders (DXC, Shader Model 6.4).
+shaders/         HLSL compute shaders (FXC, Shader Model 5.0).
 docs/            ARCHITECTURE, ROADMAP, DECISIONS, PACK_FORMAT.
 scripts/         Dev scripts (PowerShell first).
 data/            Captured frames. GITIGNORED.
@@ -70,8 +70,9 @@ apps/gui         Tauri settings app (added later).
 - Rust cargo workspace. Crate packages are named `xrender-*`. The toolchain is
   pinned in `rust-toolchain.toml` (1.96.0); bump it deliberately.
 - Use the `windows` crate for Direct3D 11 / DXGI / Windows Graphics Capture.
-- Shaders are HLSL compiled with DXC, Shader Model 6.4 (needed for the INT8
-  dot-product intrinsics such as `dot4add_i8packed`).
+- Shaders are HLSL compiled with **FXC, Shader Model 5.0** (`cs_5_0`), the
+  newest D3D11 runs. `crates/gpu/build.rs` compiles them at build time. SM 6.x
+  (DXC) would need D3D12; decided 2026-12-08 in `docs/DECISIONS.md`.
 - Issue 10 is a one-day Rust spike (capture a window and present it). If Rust
   becomes painful, the runtime switches to C++20/CMake/MSVC. **The pack format
   and shaders must not depend on the runtime language.**

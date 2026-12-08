@@ -1,7 +1,8 @@
-//! The swap chain: the set of images our window shows in turn. We copy the
-//! captured frame into the back buffer (the image being prepared) and
-//! present it; with vsync, the image goes on screen at the next monitor
-//! refresh ("vblank").
+//! The swap chain: the set of images our window shows in turn. The upscale
+//! pass (#13) writes the captured frame, scaled to the window's size, into
+//! the back buffer (the image being prepared), and we present it; with
+//! vsync, the image goes on screen at the next monitor refresh ("vblank").
+//! The buffers are the window's size, so DXGI never stretches the image.
 //!
 //! **Frame pacing.** The swap chain is "waitable" with a maximum frame
 //! latency of 1: at most one of our frames waits in the queue for a vblank.
@@ -26,24 +27,25 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BOX, ID3D11DeviceContext1, ID3D11RenderTargetView, ID3D11Texture2D,
+    ID3D11DeviceContext1, ID3D11RenderTargetView, ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_UNSPECIFIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_UNSPECIFIED, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_FRAME_STATISTICS, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain2,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, DXGI_USAGE_UNORDERED_ACCESS, IDXGIDevice, IDXGIFactory2,
+    IDXGISwapChain2,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::Interface;
 
 use crate::clock::ticks_to_100ns;
+use crate::upscale::Upscaler;
 use crate::{CapturedFrame, Gpu, OutputWindow, Result};
 
-/// The flags the swap chain is created with. ResizeBuffers must get the
-/// same ones.
+/// The flags the swap chain is created with.
 const FLAGS: i32 = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
 
 /// The running indicator's colour (RGBA, 0-1): a clear green.
@@ -101,31 +103,36 @@ pub struct Presenter {
     next: usize,
     /// For ClearView, which paints the border.
     context1: ID3D11DeviceContext1,
-    /// A view of the back buffer to paint into. Made once and after each
-    /// resize (D3D11 keeps it pointing at the current back buffer).
-    target: Option<ID3D11RenderTargetView>,
-    window_width: u32,
+    /// Views of the back buffer: `target` to paint the border into, `output`
+    /// for the upscale shader to write. Made once; D3D11 keeps them pointing
+    /// at whichever buffer is the current back buffer.
+    target: ID3D11RenderTargetView,
+    output: ID3D11UnorderedAccessView,
+    upscaler: Upscaler,
     border: bool,
 }
 
 impl Presenter {
-    /// A swap chain for `window` whose buffers are `width` x `height`. If
-    /// the window is a different size, DXGI stretches the image to fit (a
-    /// plain bilinear scale; the real upscaler replaces it in #13/#14).
-    pub fn new(gpu: &Gpu, window: &OutputWindow, width: u32, height: u32) -> Result<Self> {
+    /// A swap chain for `window` with buffers the window's size. Captured
+    /// frames of any size are upscaled to it (bicubic for now, #13).
+    pub fn new(gpu: &Gpu, window: &OutputWindow) -> Result<Self> {
+        let (width, height) = window.size();
         let dxgi: IDXGIDevice = gpu.device.cast()?;
         // SAFETY: plain COM getters on live interfaces.
         let factory: IDXGIFactory2 = unsafe { dxgi.GetAdapter()?.GetParent()? };
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
-            // Same format as the captured frames, so a plain copy works.
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            // RGBA rather than the captured frames' BGRA: compute shaders
+            // can write R8G8B8A8 on every D3D11 GPU. The shader reads the
+            // frame as RGBA either way, so the colours come out right.
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            // Unordered access lets the compute shader write the buffer.
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_UNORDERED_ACCESS,
             BufferCount: 2,
             Scaling: DXGI_SCALING_STRETCH,
             // Flip model: the modern, lowest-latency way to present.
@@ -144,7 +151,18 @@ impl Presenter {
             swap_chain.SetMaximumFrameLatency(1)?;
             swap_chain.GetFrameLatencyWaitableObject()
         };
-        let mut presenter = Self {
+        let (mut target, mut output) = (None, None);
+        // SAFETY: the back buffer is a live texture of our swap chain, made
+        // with render-target and unordered-access usage; the out-pointers
+        // are live locals of the right types.
+        unsafe {
+            let back: ID3D11Texture2D = swap_chain.GetBuffer(0)?;
+            gpu.device
+                .CreateRenderTargetView(&back, None, Some(&mut target))?;
+            gpu.device
+                .CreateUnorderedAccessView(&back, None, Some(&mut output))?;
+        }
+        Ok(Self {
             swap_chain,
             waitable,
             width,
@@ -152,25 +170,11 @@ impl Presenter {
             in_flight: [InFlight::default(); IN_FLIGHT],
             next: 0,
             context1: gpu.context.cast()?,
-            target: None,
-            window_width: window.size().0,
+            target: target.expect("CreateRenderTargetView succeeded without a view"),
+            output: output.expect("CreateUnorderedAccessView succeeded without a view"),
+            upscaler: Upscaler::new(gpu)?,
             border: true,
-        };
-        presenter.target = Some(presenter.make_target(gpu)?);
-        Ok(presenter)
-    }
-
-    /// A render-target view of the back buffer, for painting the border.
-    fn make_target(&self, gpu: &Gpu) -> Result<ID3D11RenderTargetView> {
-        let mut view = None;
-        // SAFETY: the back buffer is a live texture of our swap chain; the
-        // out-pointer is a live local of the right type.
-        unsafe {
-            let back: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
-            gpu.device
-                .CreateRenderTargetView(&back, None, Some(&mut view))?;
-        }
-        Ok(view.expect("CreateRenderTargetView succeeded without a view"))
+        })
     }
 
     /// Shows or hides the green running indicator (on by default).
@@ -186,56 +190,26 @@ impl Presenter {
         unsafe { WaitForSingleObject(self.waitable, ms) == WAIT_OBJECT_0 }
     }
 
-    /// Copies `frame` into the back buffer and presents it with vsync. If the
-    /// frame's size changed, the buffers are resized first (not per frame).
+    /// Upscales `frame` into the back buffer and presents it with vsync.
+    /// Frames of any size work; nothing is created per frame.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
-        if (frame.width, frame.height) != (self.width, self.height)
-            && frame.width > 0
-            && frame.height > 0
-        {
-            // ResizeBuffers fails while any view of the old buffers exists.
-            self.target = None;
-            // SAFETY: no back-buffer references are alive here (the view was
-            // dropped above, and we only hold the buffer itself inside this
-            // function, below), as ResizeBuffers requires. The flags match
-            // the ones the swap chain was created with.
-            unsafe {
-                self.swap_chain.ResizeBuffers(
-                    0,
-                    frame.width,
-                    frame.height,
-                    DXGI_FORMAT_UNKNOWN,
-                    windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(FLAGS),
-                )?;
-            }
-            self.width = frame.width;
-            self.height = frame.height;
-            self.target = Some(self.make_target(gpu)?);
-        }
-        // The frame is exactly width x height (capture crops it), and the
-        // buffers were resized above, so this copies the whole frame. The
-        // min() only guards a zero-size frame that skipped the resize.
-        let src_box = D3D11_BOX {
-            left: 0,
-            top: 0,
-            front: 0,
-            right: frame.width.min(self.width),
-            bottom: frame.height.min(self.height),
-            back: 1,
-        };
-        // SAFETY: both textures are B8G8R8A8 on the same device and the box
-        // lies inside both; the back buffer is released at the end of scope.
-        unsafe {
-            let back: ID3D11Texture2D = self.swap_chain.GetBuffer(0)?;
-            gpu.context
-                .CopySubresourceRegion(&back, 0, 0, 0, 0, &frame.texture, 0, Some(&src_box));
-        }
-        if let (true, Some(target)) = (self.border, &self.target) {
-            let t = border_thickness(self.width, self.window_width);
+        self.upscaler.run(
+            gpu,
+            &frame.view,
+            (frame.width, frame.height),
+            &self.output,
+            (self.width, self.height),
+        );
+        if self.border {
+            // The buffer is the window's size, so screen pixels = buffer pixels.
+            let t = border_thickness(self.width, self.width);
             let rects = border_rects(self.width, self.height, t);
             // SAFETY: `target` views our current back buffer and the rects
             // lie inside it (border_rects clamps them).
-            unsafe { self.context1.ClearView(target, &BORDER_COLOR, Some(&rects)) };
+            unsafe {
+                self.context1
+                    .ClearView(&self.target, &BORDER_COLOR, Some(&rects))
+            };
         }
         // SAFETY: plain call on our live swap chain.
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()? };

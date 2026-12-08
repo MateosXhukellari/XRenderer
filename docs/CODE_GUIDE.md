@@ -37,10 +37,10 @@ LR frame (what the game renders)
 | `training/`: synthetic data, model, training, export, budget report | Working, tested |
 | `crates/pack`: model pack reader and validator | Working, tested |
 | `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
-| `crates/runtime`: capture, upscale, present | Spike: capture a window and present it unchanged (#10). No upscaling yet |
+| `crates/runtime`: capture, upscale, present | Captures a window, upscales it with bicubic (#13), presents it. The network is #14 |
 | `crates/gpu`: D3D11, WGC and swap-chain wrappers | Spike-quality (#10); hardened in #11/#12 |
 | `crates/registry`: pack server | Placeholder (#21) |
-| `shaders/`: HLSL | Empty (#13, #14) |
+| `shaders/`: HLSL | `bicubic.hlsl` (#13); the network is #14 |
 | `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
 | Real Sekiro frames | Capturing (#9) |
 
@@ -295,7 +295,7 @@ When the format changes, update `export.py`, `crates/pack`, the fixture and
 |---|---|---|
 | `crates/pack` | `xrender-pack` | The pack reader (above). Shared by the runtime and the registry. |
 | `crates/gpu` | `xrender-gpu` | D3D11/DXGI/capture wrappers (section 5.1). The only crate with `unsafe`. |
-| `crates/runtime` | `xrender-runtime` | The player-side process. Today: the #10 capture -> present spike. |
+| `crates/runtime` | `xrender-runtime` | The player-side process. Today: capture -> bicubic upscale -> present. |
 | `crates/registry` | `xrender-registry` | The pack server. Placeholder. |
 
 Rules the build enforces:
@@ -314,14 +314,14 @@ Rules the build enforces:
   clippy). rustup installs it automatically inside the repo.
 - Warnings are errors in clippy (`-D warnings`).
 
-### 5.1 The capture -> present loop (#10, #11, #12)
+### 5.1 The capture -> upscale -> present loop (#10-#13)
 
 `cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10`
-finds a window by its exact title, captures it, and shows it unchanged
-(stretched by DXGI; no upscaling yet) in a **click-through overlay**
-covering that window's monitor. `--windowed` shows it in a normal window
-instead. A thin **green frame** around the image shows that XRender is
-running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of copy +
+finds a window by its exact title, captures it, upscales it (bicubic) to
+the size of a **click-through overlay** covering that window's monitor, and
+shows it there. `--windowed` shows it in a normal window instead, at the
+captured size times `--scale` (default 1.5). A thin **green frame** around the image shows that XRender is
+running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of upscale +
 Present, and the added latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
@@ -354,9 +354,10 @@ The pieces, all in `crates/gpu`:
   It needs the game in windowed or borderless mode: exclusive fullscreen
   minimizes when anything else is on top.
 - **`Presenter`** (`present.rs`): a flip-model swap chain, the small set of
-  images our window shows in turn. Each frame is copied into the back buffer
-  and presented with vsync, and the buffers are resized when the frame size
-  changes. Flip-model Present only queues the frame, so the printed CPU time
+  images our window shows in turn. Its buffers are the window's size and
+  RGBA (compute shaders can write RGBA on every D3D11 GPU). Each frame is
+  upscaled into the back buffer (below) and presented with vsync. Frames of
+  any size work without recreating anything. Flip-model Present only queues the frame, so the printed CPU time
   is not GPU cost (GPU timestamps are #15).
   - **Frame pacing:** the swap chain is *waitable* with a maximum frame
     latency of 1. The loop waits until there is room for one frame
@@ -369,14 +370,24 @@ The pieces, all in `crates/gpu`:
     60 Hz: windowed 33 ms (2 refreshes); overlay 16.5 ms or 33 ms
     (1 or 2 refreshes) depending on the run, likely whether Windows lets
     the full-screen overlay skip composition.
-  - **Green border** (#49): after the copy, `ClearView` paints four thin
-    rectangles along the back buffer's edges, about 6 screen pixels deep
-    whatever the stretch. The back-buffer view it needs is made once and
-    after each resize, so nothing is created per frame.
+  - **Green border** (#49): after the upscale, `ClearView` paints four thin
+    rectangles along the back buffer's edges, 6 pixels deep. The back-buffer
+    views are made once, so nothing is created per frame.
+- **`Upscaler`** (`upscale.rs`, `shaders/bicubic.hlsl`, #13): a compute
+  shader, one GPU thread per output pixel, that reads the captured frame and
+  writes the bicubic upscale into the back buffer. It is the same bicubic
+  as training's baseline (PyTorch, a = -0.75, half-pixel centres, clamped
+  edges), at any ratio (1.5x for 720p -> 1080p). `build.rs` compiles the
+  shader with FXC (Shader Model 5.0, the newest D3D11 runs) and the crate
+  embeds the bytecode, so a shader error fails the build. Tests run it on
+  WARP (Windows' software GPU, so CI needs no graphics card) and compare
+  with PyTorch's output to within 1/255, plus a colour-order check (the
+  capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
+  upscale + Present CPU time about 0.2 ms.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: any upscaling (#13, #14), GPU timestamps (#15).
+Not done yet: the network (#14), GPU timestamps (#15).
 
 ## 6. Scripts and environment
 

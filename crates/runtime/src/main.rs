@@ -1,7 +1,8 @@
 //! Player-side upscaler process: capture -> upscale -> present.
 //!
-//! Today this is the issue 10 spike: capture a window with Windows Graphics
-//! Capture and show it, unchanged, in our own window. No upscaling yet.
+//! Today: capture a window with Windows Graphics Capture, upscale it with a
+//! bicubic compute shader (#13) and show it in our own window. The trained
+//! network replaces bicubic in #14.
 //!
 //!     cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10
 //!
