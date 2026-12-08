@@ -85,6 +85,26 @@ GPU timestamps (#15). Until then, pick the model size from MACs. To fit
 2-4 ms, 16x3 (4.1 GMAC) needs 1-2 TMAC/s from the shader, about 40-75% of
 the fp32 peak. 16x5 (8.4 GMAC) needs at least 2.1 TMAC/s even for 4 ms.
 Anything bigger needs packed fp16 or INT8 (`dot4add_i8packed`) in HLSL.
+(2026-12-08: `dot4add_i8packed` is out, because shaders stay on SM 5.0; see
+"Decided".)
+
+**Model size on real images (#57), 2026-12-08, GTX 1660 Ti, Windows.** 40 CC0
+Poly Haven textures (`python -m xrender_train.textures`), HR 1920x1080, LR a
+2x box downscale; 32 train / 8 validation, 6000 steps, seed 0. Bicubic
+scores 32.94 dB:
+
+| Model | Params | MACs per LR pixel | Val PSNR | Gain | Train time |
+|---|---|---|---|---|---|
+| 16x3 (default) | 4.5k | 4,464 | 33.24 dB | +0.30 dB | 42 s |
+| 32x4 | 23k | 22,752 | 33.31 dB | +0.37 dB | 39 s |
+| 64x6 | 156k | 156,096 | 33.40 dB | +0.47 dB | 77 s |
+
+Every model beat bicubic on all 8 validation scenes. 35x the compute buys
++0.17 dB, so on this data size gives little. Caveats: these are photographed
+surfaces with a computed LR (no game aliasing), and fine random detail
+(fabric, gravel) is gone after a downscale whatever the model. Real game
+frames (#9, #55) are still the test that counts; this mainly says not to
+expect a bigger model to rescue a weak result.
 
 ## Decided
 
