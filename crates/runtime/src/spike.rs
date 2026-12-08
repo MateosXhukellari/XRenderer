@@ -5,13 +5,19 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use xrender_gpu::{Gpu, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware};
+use xrender_gpu::{
+    Gpu, Network, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware,
+};
+use xrender_pack::Pack;
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed [--scale F]] [--no-border] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--windowed [--scale F]] [--no-border] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
+  --pack DIR       upscale with this model pack (#14) instead of bicubic. It
+                   is used when output = captured size x its scale (e.g.
+                   1280x720 -> 1920x1080 for a 1.5x pack); otherwise bicubic
   --windowed       show the output in a normal window instead of the
                    click-through overlay over the game's monitor
   --scale F        with --windowed: output size = captured size x F
@@ -24,6 +30,7 @@ pub const USAGE: &str =
 pub struct Args {
     pub window: String,
     pub seconds: Option<u64>,
+    pub pack: Option<String>,
     pub windowed: bool,
     pub scale: f32,
     pub border: bool,
@@ -35,6 +42,7 @@ impl Args {
         let mut args = Args {
             window: "Sekiro".into(),
             seconds: None,
+            pack: None,
             windowed: false,
             scale: 1.5,
             border: true,
@@ -50,6 +58,7 @@ impl Args {
                             .map_err(|_| format!("--seconds: {n:?} is not a number"))?,
                     );
                 }
+                "--pack" => args.pack = Some(it.next().ok_or("--pack needs a directory")?),
                 "--windowed" => args.windowed = true,
                 "--scale" => {
                     let f = it.next().ok_or("--scale needs a number")?;
@@ -197,8 +206,25 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         );
     }
     let (ow, oh) = window.size();
-    println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)");
     let mut presenter = Presenter::new(&gpu, &window)?;
+    match &args.pack {
+        Some(dir) => {
+            let pack = Pack::load_dir(dir).map_err(|e| format!("model pack {dir:?}: {e}"))?;
+            let net = Network::new(&gpu, &pack)?;
+            match net.output_size(width, height) {
+                Some(size) if size == (ow, oh) => println!(
+                    "upscaling {width}x{height} -> {ow}x{oh} with model {:?}",
+                    net.name()
+                ),
+                other => println!(
+                    "model {:?} makes {other:?} from {width}x{height}, not {ow}x{oh}: using bicubic until the size fits",
+                    net.name()
+                ),
+            }
+            presenter.set_network(Some(net));
+        }
+        None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
+    }
     presenter.set_border(args.border);
     if let Some(first) = capture.frame() {
         presenter.present(&gpu, first)?;
@@ -228,7 +254,16 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                         println!("resized: {}x{}", size.0, size.1);
                     }
                     let t = Instant::now();
+                    let was = presenter.using_network();
                     presenter.present(&gpu, frame)?;
+                    if args.pack.is_some() && presenter.using_network() != was {
+                        let now = if presenter.using_network() {
+                            "model"
+                        } else {
+                            "bicubic"
+                        };
+                        println!("now upscaling with: {now}");
+                    }
                     stats.present_cpu.add(t.elapsed());
                     stats.presented += 1;
                     slot = false;
@@ -287,6 +322,7 @@ mod tests {
         let a = parse(&[]).unwrap();
         assert_eq!(a.window, "Sekiro");
         assert_eq!(a.seconds, None);
+        assert_eq!(a.pack, None);
         assert!(!a.windowed);
         assert_eq!(a.scale, 1.5);
         assert!(a.border);
@@ -300,6 +336,8 @@ mod tests {
             "Untitled - Notepad",
             "--seconds",
             "5",
+            "--pack",
+            "packs/m",
             "--windowed",
             "--scale",
             "2",
@@ -312,6 +350,7 @@ mod tests {
             Args {
                 window: "Untitled - Notepad".into(),
                 seconds: Some(5),
+                pack: Some("packs/m".into()),
                 windowed: true,
                 scale: 2.0,
                 border: false,
@@ -324,6 +363,7 @@ mod tests {
     fn errors() {
         assert!(parse(&["--seconds", "x"]).is_err());
         assert!(parse(&["--window"]).is_err());
+        assert!(parse(&["--pack"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());
         assert!(parse(&["--scale", "x"]).is_err());

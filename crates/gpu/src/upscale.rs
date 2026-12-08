@@ -116,68 +116,13 @@ impl Upscaler {
 mod tests {
     use super::{Params, Upscaler};
     use crate::Gpu;
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_CPU_ACCESS_READ,
-        D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Texture2D,
-    };
-    use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
-    };
+    use crate::testutil::{read_rgba, rgba_texture, src_texture};
 
     #[test]
     fn params_layout() {
         assert_eq!(size_of::<Params>(), 32);
         let p = Params::new((1280, 720), (1920, 1080));
         assert_eq!(p.ratio, [1280.0 / 1920.0, 720.0 / 1080.0]);
-    }
-
-    fn texture(
-        gpu: &Gpu,
-        w: u32,
-        h: u32,
-        format: DXGI_FORMAT,
-        bind: u32,
-        staging: bool,
-        data: Option<&[u8]>,
-    ) -> ID3D11Texture2D {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: if staging {
-                D3D11_USAGE_STAGING
-            } else {
-                D3D11_USAGE_DEFAULT
-            },
-            BindFlags: bind,
-            CPUAccessFlags: if staging {
-                D3D11_CPU_ACCESS_READ.0 as u32
-            } else {
-                0
-            },
-            MiscFlags: 0,
-        };
-        let init = data.map(|d| D3D11_SUBRESOURCE_DATA {
-            pSysMem: d.as_ptr().cast(),
-            SysMemPitch: w * 4,
-            SysMemSlicePitch: 0,
-        });
-        let mut t = None;
-        // SAFETY: `desc` is fully set; `init` (if any) points at `w*h*4`
-        // live bytes for the duration of the call.
-        unsafe {
-            gpu.device
-                .CreateTexture2D(&desc, init.as_ref().map(|i| i as *const _), Some(&mut t))
-                .unwrap()
-        };
-        t.unwrap()
     }
 
     /// The GPU pass against PyTorch: values from
@@ -230,66 +175,11 @@ mod tests {
     /// of size `output`, row by row.
     fn upscale(bytes: &[u8], input: (u32, u32), output: (u32, u32)) -> Vec<[u8; 4]> {
         let gpu = Gpu::warp().unwrap();
-        let (ow, oh) = (output.0 as usize, output.1 as usize);
-        let src = texture(
-            &gpu,
-            input.0,
-            input.1,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            false,
-            Some(bytes),
-        );
-        let dst = texture(
-            &gpu,
-            output.0,
-            output.1,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            D3D11_BIND_UNORDERED_ACCESS.0 as u32,
-            false,
-            None,
-        );
-        let read = texture(
-            &gpu,
-            output.0,
-            output.1,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            0,
-            true,
-            None,
-        );
-        let (mut srv, mut uav) = (None, None);
-        // SAFETY: views of live textures with matching bind flags.
-        unsafe {
-            gpu.device
-                .CreateShaderResourceView(&src, None, Some(&mut srv))
-                .unwrap();
-            gpu.device
-                .CreateUnorderedAccessView(&dst, None, Some(&mut uav))
-                .unwrap();
-        }
-        let up = Upscaler::new(&gpu).unwrap();
-        up.run(&gpu, &srv.unwrap(), input, &uav.unwrap(), output);
-
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: same-size, same-format textures; the staging texture is
-        // CPU-readable and mapped only while we read `ow*4` bytes from each
-        // of its `oh` rows (RowPitch apart), then unmapped.
-        unsafe {
-            gpu.context.CopyResource(&read, &dst);
-            gpu.context
-                .Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .unwrap();
-            let rows = (0..oh).flat_map(|y| {
-                let row = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
-                (0..ow).map(move |x| {
-                    let p = row.add(x * 4);
-                    [*p, *p.add(1), *p.add(2), *p.add(3)]
-                })
-            });
-            let v = rows.collect();
-            gpu.context.Unmap(&read, 0);
-            v
-        }
+        let (_src, srv) = src_texture(&gpu, input.0, input.1, bytes);
+        let (dst, uav) = rgba_texture(&gpu, output.0, output.1);
+        Upscaler::new(&gpu)
+            .unwrap()
+            .run(&gpu, &srv, input, &uav, output);
+        read_rgba(&gpu, &dst, output.0, output.1)
     }
 }
