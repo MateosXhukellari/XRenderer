@@ -401,18 +401,24 @@ The pieces, all in `crates/gpu`:
   (for 1.5x, each 2x2 block as 12 channels), the others read the previous
   layer's output from a GPU buffer (two buffers, used in turn). `compose`
   then writes `clamp(bicubic + pixel-shuffled residual, 0, 1)` into the
-  back buffer. Each conv thread computes 8 output channels for one
-  position, from a 10x10 input tile its 8x8 group shares in on-chip
-  memory; the weights are reordered at load so those 8 channels' weights
-  are two float4 loads. The presenter uses the network whenever the output
+  back buffer. Each conv thread computes 16 output channels for 2x2
+  positions, from an 18x18 input tile its 8x8 group shares in on-chip
+  memory (4 input channels at a time); the weights are reordered at load so
+  those 16 channels' weights are four float4 loads, each used for all 4
+  positions. `conv_common.hlsli` holds the layer constants and input
+  reads. The presenter uses the network whenever the output
   size is exactly the frame size times the model's scale (1280x720 ->
   1920x1080 for 1.5x), else bicubic. `bicubic_common.hlsli` holds the
   bicubic shared by both shaders. **Golden test** (WARP):
   `python -m xrender_train.golden` writes 2x and 1.5x packs with an input
   image and PyTorch's output (`crates/gpu/tests/golden`); the GPU matches
-  within 1/255. Speed so far: block 32x3 on 1422x676 -> 2133x1014 (about
-  720p), about 12.7 ms GPU per frame on the 1660 Ti, still over the 2-4 ms
-  budget; fp16 and fewer sync points are next (#14).
+  within 1/255. **Speed** (#67): `cargo test --release -p xrender-gpu
+  bench_passes -- --ignored --nocapture` times each pass on the real GPU
+  (1280x720 -> 1920x1080, a local pack, after a 3 s warm-up so the GPU is at
+  full clock). Block 32x3: 4.1 ms on the 1660 Ti (was 12.3), at the top of
+  the 2-4 ms budget. Constant-buffer weights were tried and were slower;
+  unrolling much more (32 channels per thread, 8 input channels per wait)
+  takes FXC over 10 minutes.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
