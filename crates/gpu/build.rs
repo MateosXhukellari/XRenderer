@@ -11,11 +11,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// (file in shaders/, entry point, profile)
-const SHADERS: &[(&str, &str, &str)] = &[
-    ("bicubic", "main", "cs_5_0"),
-    ("conv", "main", "cs_5_0"),
-    ("compose", "main", "cs_5_0"),
+/// (output name, file in shaders/, entry point, profile, `/D` defines)
+const SHADERS: &[(&str, &str, &str, &str, &[&str])] = &[
+    ("bicubic", "bicubic", "main", "cs_5_0", &[]),
+    ("conv", "conv", "main", "cs_5_0", &[]),
+    ("conv_cb", "conv", "main", "cs_5_0", &["CB_WEIGHTS=1"]),
+    ("compose", "compose", "main", "cs_5_0", &[]),
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
 const INCLUDES: &[&str] = &["bicubic_common.hlsli"];
@@ -36,11 +37,15 @@ fn main() {
     for inc in INCLUDES {
         println!("cargo:rerun-if-changed={}", shaders.join(inc).display());
     }
-    for (name, entry, profile) in SHADERS {
-        let src = shaders.join(format!("{name}.hlsl"));
+    for (name, file, entry, profile, defines) in SHADERS {
+        let src = shaders.join(format!("{file}.hlsl"));
         println!("cargo:rerun-if-changed={}", src.display());
         let dst = out.join(format!("{name}.cso"));
-        let result = Command::new(&fxc)
+        let mut cmd = Command::new(&fxc);
+        for d in *defines {
+            cmd.args(["/D", d]);
+        }
+        let result = cmd
             .args(["/nologo", "/O3", "/WX", "/T", profile, "/E", entry, "/Fo"])
             .arg(&dst)
             .arg(&src)
