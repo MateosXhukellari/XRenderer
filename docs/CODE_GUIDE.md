@@ -319,8 +319,11 @@ Rules the build enforces:
 `cargo run -p xrender-runtime -- --window "Untitled - Notepad" --seconds 10`
 finds a window by its exact title, captures it, upscales it (bicubic) to
 the size of a **click-through overlay** covering that window's monitor, and
-shows it there. `--windowed` shows it in a normal window instead, at the
-captured size times `--scale` (default 1.5). A thin **green frame** around the image shows that XRender is
+shows it there. `--windowed` shows it in a window with a title bar instead,
+at the captured size times `--scale` (default 1.5). Both are always on top,
+click-through and never take focus; at start XRender brings the captured
+window to the front so the game has the keyboard (#68; if Windows refuses,
+it prints "click the game"). A thin **green frame** around the image shows that XRender is
 running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of upscale +
 Present, and the added latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.

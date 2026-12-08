@@ -30,7 +30,9 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect, IsIconic, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetClientRect, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow,
+};
 use windows::core::{HSTRING, Interface, PCWSTR};
 
 use crate::{Gpu, Result};
@@ -55,6 +57,18 @@ impl TargetWindow {
     pub fn is_alive(&self) -> bool {
         // SAFETY: IsWindow accepts any handle value, including stale ones.
         unsafe { IsWindow(Some(self.0)) }.as_bool()
+    }
+
+    /// Brings the window to the front and gives it keyboard focus (#68).
+    /// Windows only lets a process do this in some cases (e.g. it was
+    /// started from the foreground window), so this can be refused: returns
+    /// whether the window is in the foreground afterwards.
+    pub fn bring_to_front(&self) -> bool {
+        // SAFETY: both calls accept any handle value, including stale ones.
+        unsafe {
+            let _ = SetForegroundWindow(self.0);
+            GetForegroundWindow() == self.0
+        }
     }
 
     pub fn is_minimized(&self) -> bool {

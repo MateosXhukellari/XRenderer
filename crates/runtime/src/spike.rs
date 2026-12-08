@@ -169,10 +169,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         let (w, h) = scaled((width, height), args.scale);
         OutputWindow::new("XRender (capture -> upscale -> present)", w, h)?
     } else {
-        let w = OutputWindow::overlay("XRender", target)?;
-        println!("overlay: click-through. Stop with Ctrl+C here.");
-        w
+        OutputWindow::overlay("XRender", target)?
     };
+    // Our window is click-through and never takes focus, but the console
+    // this was started from still has it: hand the keyboard to the game.
+    if target.bring_to_front() {
+        println!("output is click-through; the game has the keyboard. Stop: click here, Ctrl+C.");
+    } else {
+        println!(
+            "output is click-through. Click the game (or Alt+Tab to it) to play. Stop: Ctrl+C here."
+        );
+    }
     let (ow, oh) = window.size();
     println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)");
     let mut presenter = Presenter::new(&gpu, &window)?;

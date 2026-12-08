@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
     ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -36,10 +36,12 @@ pub struct OutputWindow {
 }
 
 impl OutputWindow {
-    /// A normal, resizable window whose client area is `width` x `height`.
-    /// Handy for testing with a desktop app.
+    /// A window with a title bar whose client area is `width` x `height`.
+    /// Like the overlay it stays on top, never takes focus and lets clicks
+    /// through to the game below (#68), so the player can play while it is
+    /// open. Handy for testing with a desktop app.
     pub fn new(title: &str, width: u32, height: u32) -> Result<Self> {
-        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let style = WS_OVERLAPPEDWINDOW;
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -50,7 +52,7 @@ impl OutputWindow {
         unsafe { AdjustWindowRectEx(&mut rect, style, false, WINDOW_EX_STYLE(0))? };
         let hwnd = create(
             title,
-            WINDOW_EX_STYLE(0),
+            CLICK_THROUGH,
             style,
             RECT {
                 left: CW_USEDEFAULT,
@@ -59,6 +61,7 @@ impl OutputWindow {
                 bottom: rect.bottom - rect.top,
             },
         )?;
+        show_opaque(hwnd)?;
         Ok(Self {
             hwnd,
             width,
@@ -84,14 +87,10 @@ impl OutputWindow {
             return Err(windows::core::Error::from_thread());
         }
         let m = info.rcMonitor;
-        // LAYERED + TRANSPARENT makes Windows skip us when it decides which
-        // window gets a mouse click. NOACTIVATE keeps the game focused, and
         // TOOLWINDOW keeps us off the taskbar and Alt-Tab.
-        let ex =
-            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let hwnd = create(
             title,
-            ex,
+            CLICK_THROUGH | WS_EX_TOOLWINDOW,
             WS_POPUP,
             RECT {
                 left: m.left,
@@ -100,12 +99,7 @@ impl OutputWindow {
                 bottom: m.bottom - m.top,
             },
         )?;
-        // A layered window is invisible until it gets attributes. Fully
-        // opaque: we only want the click-through, not see-through.
-        // SAFETY: `hwnd` is the window we just created.
-        unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
-        // SAFETY: as above. The return value is the previous visibility.
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        show_opaque(hwnd)?;
         Ok(Self {
             hwnd,
             width: (m.right - m.left).max(0) as u32,
@@ -134,6 +128,23 @@ impl OutputWindow {
         }
         true
     }
+}
+
+/// Always on top; LAYERED + TRANSPARENT makes Windows skip us when it
+/// decides which window gets a mouse click; NOACTIVATE means we never take
+/// keyboard focus.
+const CLICK_THROUGH: WINDOW_EX_STYLE =
+    WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0);
+
+/// Shows a layered window without activating it. A layered window is
+/// invisible until it gets attributes: fully opaque, we only want the
+/// click-through, not see-through.
+fn show_opaque(hwnd: HWND) -> Result<()> {
+    // SAFETY: `hwnd` is a window this thread just created.
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
+    // SAFETY: as above. The return value is the previous visibility.
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    Ok(())
 }
 
 /// Registers our window class (once) and creates a window. `r` holds x, y,
