@@ -11,7 +11,9 @@
 //! - [`TargetWindow`] + [`WindowCapture`]: Windows Graphics Capture of
 //!   another program's window into GPU textures.
 //! - [`OutputWindow`] + [`Presenter`]: our own window (a click-through
-//!   overlay over the game, #12) and its paced swap chain.
+//!   overlay over the game, #12) and its paced swap chain. The presenter
+//!   upscales each frame to the window's size with a compute shader (#13,
+//!   `upscale.rs`; shaders are compiled by `build.rs` with FXC).
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
@@ -21,6 +23,7 @@ mod capture;
 mod clock;
 mod device;
 mod present;
+mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};

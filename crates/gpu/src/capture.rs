@@ -19,7 +19,7 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -168,6 +168,8 @@ fn copy_box(client: Option<Rect>, content: (i32, i32), surface: (u32, u32)) -> O
 /// call to [`WindowCapture::latest_frame`].
 pub struct CapturedFrame {
     pub(crate) texture: ID3D11Texture2D,
+    /// How the upscale shader reads `texture`. Made with the texture.
+    pub(crate) view: ID3D11ShaderResourceView,
     pub width: u32,
     pub height: u32,
     /// When WGC captured it: 100 ns units on the QPC clock. None if this
@@ -189,7 +191,7 @@ impl CapturedFrame {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            // The upscale shaders (#13, #14) will read it as an input.
+            // The upscale shaders (#13, #14) read it as their input.
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
@@ -198,8 +200,14 @@ impl CapturedFrame {
         // SAFETY: `desc` is fully initialized, no initial data is passed, and
         // the out-pointer is a live local of the right type.
         unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+        let texture = texture.expect("CreateTexture2D succeeded without a texture");
+        let mut view = None;
+        // SAFETY: `texture` is live and has the shader-resource bind flag;
+        // the out-pointer is a live local of the right type.
+        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view))? };
         Ok(Self {
-            texture: texture.expect("CreateTexture2D succeeded without a texture"),
+            texture,
+            view: view.expect("CreateShaderResourceView succeeded without a view"),
             width,
             height,
             captured: None,

@@ -32,7 +32,10 @@ hook is ever in scope.
 
 ### 3. INT8 vs FP16 on Turing (GTX 1660 Ti)
 The 16xx cards have no tensor cores. Turing has fast FP16 (double rate) on the
-shader cores, and SM 6.4 adds packed INT8 dot products (`dot4add_i8packed`).
+shader cores. SM 6.4's packed INT8 dot products (`dot4add_i8packed`) are not
+available, because the runtime stays on D3D11 with SM 5.0 (2026-12-08 below):
+INT8 would mean unpacking bytes by hand, and FP16 means `min16float`, which
+the driver may or may not run at half precision.
 To decide: which is actually faster for our layer shapes, and how much quality
 INT8 quantization costs. Measure both. Do not assume.
 
@@ -123,6 +126,13 @@ Anything bigger needs packed fp16 or INT8 (`dot4add_i8packed`) in HLSL.
   PARAWULIN/S-GAME names or art in the app. Packs for this game can't be
   shared later without PARAWULIN's consent (option B). Findings are in
   "Legal findings: Phantom Blade Zero" above.
+- 2026-12-08: **Shaders: FXC, Shader Model 5.0, runtime stays on D3D11**
+  (#13). D3D11 only runs SM 5.0 bytecode (DXBC); SM 6.x (DXIL, from DXC)
+  needs D3D12. Moving to D3D12 would mean rewriting the capture/present code
+  that works today, so the owner chose FXC + SM 5.0. `crates/gpu/build.rs`
+  compiles `shaders/*.hlsl` with FXC from the Windows SDK at build time.
+  Cost: no `dot4add_i8packed` and no explicit 16-bit types (see #3 above).
+  Revisit only if #14 shows the network can't fit the budget without them.
 
 ### Rust vs C++20 runtime: spike findings (#10)
 The decision comes after the one-day spike (issue 10). Criteria: how painful

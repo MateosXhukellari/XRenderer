@@ -3,7 +3,8 @@
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_CREATE_DEVICE_FLAG,
@@ -37,7 +38,21 @@ impl Gpu {
         Self::create(D3D11_CREATE_DEVICE_FLAG(0))
     }
 
+    /// A device on WARP, Windows' software rasterizer: slow, but works on
+    /// machines without a GPU (CI), so GPU code can be unit-tested.
+    #[cfg(test)]
+    pub(crate) fn warp() -> Result<Self> {
+        Self::create_on(
+            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP,
+            D3D11_CREATE_DEVICE_FLAG(0),
+        )
+    }
+
     fn create(extra: D3D11_CREATE_DEVICE_FLAG) -> Result<Self> {
+        Self::create_on(D3D_DRIVER_TYPE_HARDWARE, extra)
+    }
+
+    fn create_on(driver: D3D_DRIVER_TYPE, extra: D3D11_CREATE_DEVICE_FLAG) -> Result<Self> {
         // BGRA support is required for interop with Windows Graphics Capture,
         // whose frames are B8G8R8A8.
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | extra;
@@ -49,7 +64,7 @@ impl Gpu {
         unsafe {
             D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                driver,
                 HMODULE::default(),
                 flags,
                 Some(&levels),

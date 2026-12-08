@@ -1,5 +1,6 @@
-//! Capture a window and present it unchanged (the #10 spike, now with a
-//! click-through overlay and frame pacing from #12). No upscaling yet.
+//! Capture a window, upscale it (bicubic, #13) and present it: the #10
+//! spike, plus the click-through overlay and frame pacing from #12. The
+//! trained network replaces bicubic in #14.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -7,12 +8,14 @@ use std::time::{Duration, Instant};
 use xrender_gpu::{Gpu, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed] [--no-border] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--windowed [--scale F]] [--no-border] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
   --windowed       show the output in a normal window instead of the
                    click-through overlay over the game's monitor
+  --scale F        with --windowed: output size = captured size x F
+                   (default 1.5; the overlay always fills the monitor)
   --no-border      hide the green frame that shows XRender is running
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
@@ -22,6 +25,7 @@ pub struct Args {
     pub window: String,
     pub seconds: Option<u64>,
     pub windowed: bool,
+    pub scale: f32,
     pub border: bool,
     pub debug: bool,
 }
@@ -32,6 +36,7 @@ impl Args {
             window: "Sekiro".into(),
             seconds: None,
             windowed: false,
+            scale: 1.5,
             border: true,
             debug: cfg!(debug_assertions),
         };
@@ -46,6 +51,14 @@ impl Args {
                     );
                 }
                 "--windowed" => args.windowed = true,
+                "--scale" => {
+                    let f = it.next().ok_or("--scale needs a number")?;
+                    args.scale = f
+                        .parse()
+                        .ok()
+                        .filter(|s: &f32| (1.0..=4.0).contains(s))
+                        .ok_or_else(|| format!("--scale: {f:?} is not a number from 1 to 4"))?;
+                }
                 "--no-border" => args.border = false,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
@@ -101,8 +114,8 @@ impl std::fmt::Display for Timing {
 #[derive(Clone, Copy, Default)]
 struct Stats {
     presented: u32,
-    /// CPU time of copy + Present. Flip-model Present only queues the frame,
-    /// so this is not GPU cost; GPU timestamps come with #15.
+    /// CPU time of upscale + Present. Both only queue GPU work, so this is
+    /// not GPU cost; GPU timestamps come with #15.
     present_cpu: Timing,
     /// Added latency: the vblank where DWM would have shown the game frame
     /// (WGC's timestamp) -> the vblank where our copy went on screen.
@@ -115,6 +128,12 @@ impl Stats {
         self.present_cpu.merge(other.present_cpu);
         self.added.merge(other.added);
     }
+}
+
+/// `size` x `factor`, rounded, at least 1x1.
+fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
+    let s = |v: u32| ((v as f32 * factor).round() as u32).max(1);
+    (s(size.0), s(size.1))
 }
 
 pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
@@ -147,14 +166,16 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     println!("capturing {:?}: client area {width}x{height}", args.window);
 
     let window = if args.windowed {
-        OutputWindow::new("XRender (capture -> present)", width, height)?
+        let (w, h) = scaled((width, height), args.scale);
+        OutputWindow::new("XRender (capture -> upscale -> present)", w, h)?
     } else {
         let w = OutputWindow::overlay("XRender", target)?;
-        let (mw, mh) = w.size();
-        println!("overlay: {mw}x{mh}, click-through. Stop with Ctrl+C here.");
+        println!("overlay: click-through. Stop with Ctrl+C here.");
         w
     };
-    let mut presenter = Presenter::new(&gpu, &window, width, height)?;
+    let (ow, oh) = window.size();
+    println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)");
+    let mut presenter = Presenter::new(&gpu, &window)?;
     presenter.set_border(args.border);
     if let Some(first) = capture.frame() {
         presenter.present(&gpu, first)?;
@@ -198,7 +219,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
         if second.elapsed() >= Duration::from_secs(1) {
             println!(
-                "{:>3} fps | copy+Present CPU: {} | added latency: {}",
+                "{:>3} fps | upscale+Present CPU: {} | added latency: {}",
                 stats.presented, stats.present_cpu, stats.added,
             );
             total.merge(stats);
@@ -221,7 +242,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Args;
+    use super::{Args, scaled};
 
     fn parse(a: &[&str]) -> Result<Args, String> {
         Args::parse(a.iter().map(|s| s.to_string()))
@@ -233,6 +254,7 @@ mod tests {
         assert_eq!(a.window, "Sekiro");
         assert_eq!(a.seconds, None);
         assert!(!a.windowed);
+        assert_eq!(a.scale, 1.5);
         assert!(a.border);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
@@ -245,6 +267,8 @@ mod tests {
             "--seconds",
             "5",
             "--windowed",
+            "--scale",
+            "2",
             "--no-border",
             "--no-debug",
         ])
@@ -255,6 +279,7 @@ mod tests {
                 window: "Untitled - Notepad".into(),
                 seconds: Some(5),
                 windowed: true,
+                scale: 2.0,
                 border: false,
                 debug: false
             }
@@ -266,5 +291,14 @@ mod tests {
         assert!(parse(&["--seconds", "x"]).is_err());
         assert!(parse(&["--window"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--scale", "0.5"]).is_err());
+        assert!(parse(&["--scale", "x"]).is_err());
+    }
+
+    #[test]
+    fn scaling() {
+        assert_eq!(scaled((1280, 720), 1.5), (1920, 1080));
+        assert_eq!(scaled((960, 540), 2.0), (1920, 1080));
+        assert_eq!(scaled((0, 0), 2.0), (1, 1));
     }
 }
