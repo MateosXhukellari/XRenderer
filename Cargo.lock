@@ -300,6 +300,7 @@ name = "xrender-gpu"
 version = "0.0.0"
 dependencies = [
  "windows",
+ "xrender-pack",
 ]
 
 [[package]]
@@ -320,6 +321,7 @@ name = "xrender-runtime"
 version = "0.0.0"
 dependencies = [
  "xrender-gpu",
+ "xrender-pack",
 ]
 
 [[package]]
