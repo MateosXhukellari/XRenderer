@@ -333,7 +333,8 @@ the size of a **click-through overlay** covering that window's monitor, and
 shows it there. `--windowed` shows it in a normal window instead, at the
 captured size times `--scale` (default 1.5). A thin **green frame** around the image shows that XRender is
 running (#49); `--no-border` hides it. Once a second it prints frames per second, the CPU time of upscale +
-Present, and the added latency (below). Stop it with Ctrl+C or
+Present, the upscale pass's GPU time and VRAM use (#15), and the added
+latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
 The pieces, all in `crates/gpu`:
@@ -395,10 +396,20 @@ The pieces, all in `crates/gpu`:
   with PyTorch's output to within 1/255, plus a colour-order check (the
   capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
   upscale + Present CPU time about 0.2 ms.
+- **`GpuTimer`** (`timing.rs`, #15): the CPU only queues GPU work, so the
+  GPU time of a pass is measured with D3D11 **timestamp queries** (the GPU
+  writes its own clock before and after the pass). A *disjoint* query says
+  the clock's frequency and drops samples where it jumped. Results arrive a
+  frame or two late, so 4 sets of queries are kept in flight and read
+  without stalling. The runtime prints the upscale pass's GPU time each
+  second, plus **VRAM** used by XRender against the budget Windows gives it
+  (`Gpu::vram`, DXGI `QueryVideoMemoryInfo`). Notepad, 1422x676 -> 1920x1080
+  on the GTX 1660 Ti: bicubic pass **0.62 ms** GPU on average (eager
+  PyTorch: 6.6 ms), 31 MB VRAM of a 5.2 GB budget.
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
-Not done yet: the network (#14), GPU timestamps (#15).
+Not done yet: the network (#14).
 
 ## 6. Scripts and environment
 
