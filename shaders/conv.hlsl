@@ -11,20 +11,8 @@
 // Threads are 8x8 positions per group, each computing OC_BLOCK output
 // channels; see the comment above `main`.
 
-cbuffer Layer : register(b0)
-{
-    uint2 size;      // positions: frame size / u
-    uint in_ch;
-    uint out_ch;
-    uint w_off;      // weights, in float4s: see "Weight layout" below
-    uint b_off;      // biases, in float4s: ocpad floats (zero-padded)
-    uint relu;       // 1: max(x, 0) after the conv
-    uint first;      // 1: read the frame (with unshuffle), else `src`
-    uint unshuffle;  // u
-    uint3 _pad;
-};
+#include "conv_common.hlsli"
 
-Texture2D<float4> frame : register(t0);
 // Weight layout (Network::new reorders the pack's [out][in][ky][kx]): for
 // input channel ic and tap k (= ky * 3 + kx), the weights of all output
 // channels, zero-padded to a multiple of 8 (ocpad), are contiguous:
@@ -32,27 +20,6 @@ Texture2D<float4> frame : register(t0);
 // So one block of 8 output channels needs two float4 loads per (ic, k),
 // at the same address for the whole group.
 StructuredBuffer<float4> weights : register(t1);
-StructuredBuffer<float> src : register(t2);
-RWStructuredBuffer<float> dst : register(u0);
-
-float read_in(uint c, int2 p)
-{
-    p = clamp(p, int2(0, 0), int2(size) - 1);
-    float v;
-    if (first != 0)
-    {
-        uint u = unshuffle;
-        uint colour = c / (u * u);
-        uint r = c % (u * u);
-        int2 px = p * int(u) + int2(r % u, r / u);
-        v = frame.Load(int3(px, 0))[colour];
-    }
-    else
-    {
-        v = src[(c * size.y + uint(p.y)) * size.x + uint(p.x)];
-    }
-    return v;
-}
 
 // Each group of 8x8 threads covers 8x8 positions and OC_BLOCK output
 // channels (SV_DispatchThreadID.z picks the block). For each input channel,
