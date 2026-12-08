@@ -30,7 +30,6 @@ use crate::{Gpu, Result};
 
 const CONV_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv.cso"));
 const COMPOSE_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.cso"));
-include!(concat!(env!("OUT_DIR"), "/conv_fixed.rs"));
 const GROUP: u32 = 8;
 /// Output channels per thread in conv.hlsl (`OC_BLOCK`).
 const OC_BLOCK: u32 = 8;
@@ -65,14 +64,10 @@ struct ComposeParams {
 struct LayerInfo {
     in_ch: u32,
     out_ch: u32,
-    /// Offsets in float4s into the shared weights buffer (generic conv).
+    /// Offsets in float4s into the weights buffer.
     w_off: u32,
     b_off: u32,
     relu: bool,
-    /// conv_fixed.hlsl compiled for this layer's shape, and the layer's
-    /// weights then biases in a constant buffer; None if build.rs has no
-    /// variant for the shape (then conv.hlsl runs it).
-    fixed: Option<(ID3D11ComputeShader, ID3D11Buffer)>,
 }
 
 /// A float buffer the shaders read (SRV) and write (UAV).
@@ -125,7 +120,7 @@ fn padded(n: usize) -> usize {
 }
 
 /// Reorders a conv's weights from the pack's `[out][in][ky][kx]` to the
-/// layout conv.hlsl and conv_fixed.hlsl read: `[in][ky*3+kx][out, padded
+/// layout conv.hlsl reads: `[in][ky*3+kx][out, padded
 /// to pad]`, so output channels are contiguous for each (input channel,
 /// tap). Padding channels get zero weights.
 fn conv_layout(w: &[f32], in_ch: usize, out_ch: usize, pad: usize) -> Vec<f32> {
@@ -181,28 +176,6 @@ fn float_buffer(
     Ok(b.expect("CreateBuffer succeeded without a buffer"))
 }
 
-/// An immutable constant buffer holding `data` (a multiple of 4 floats,
-/// at most 64 KB; build.rs checks every conv_fixed variant fits).
-fn weights_cb(gpu: &Gpu, data: &[f32]) -> Result<ID3D11Buffer> {
-    debug_assert!(data.len().is_multiple_of(4) && data.len() <= 4096 * 4);
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: (data.len() * 4) as u32,
-        Usage: D3D11_USAGE_IMMUTABLE,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        ..Default::default()
-    };
-    let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: 0,
-        SysMemSlicePitch: 0,
-    };
-    let mut b = None;
-    // SAFETY: `desc` is fully set (a multiple of 16 bytes, at most 64 KB);
-    // `init` points at that many live bytes for the duration of the call.
-    unsafe { gpu.device.CreateBuffer(&desc, Some(&init), Some(&mut b))? };
-    Ok(b.expect("CreateBuffer succeeded without a buffer"))
-}
-
 fn srv(gpu: &Gpu, b: &ID3D11Buffer) -> Result<ID3D11ShaderResourceView> {
     let mut v = None;
     // SAFETY: `b` is a live structured buffer with the SRV bind flag; a
@@ -244,26 +217,12 @@ impl Network {
             floats.extend(&bias);
             floats.resize(floats.len() + padded(oc) - oc, 0.0);
 
-            let oc4 = l.out_channels.div_ceil(4);
-            let fixed = match CONV_FIXED
-                .iter()
-                .find(|(i, o, _)| *i == l.in_channels && *o == oc4)
-            {
-                Some((_, _, cso)) => {
-                    let mut data = conv_layout(&weight, ic, oc, oc4 as usize * 4);
-                    data.extend(&bias);
-                    data.resize(data.len() + oc4 as usize * 4 - oc, 0.0);
-                    Some((shader(gpu, cso)?, weights_cb(gpu, &data)?))
-                }
-                None => None,
-            };
             layers.push(LayerInfo {
                 in_ch: l.in_channels,
                 out_ch: l.out_channels,
                 w_off,
                 b_off,
                 relu: l.activation == Activation::Relu,
-                fixed,
             });
         }
         // Every layer's block is a multiple of 8 floats, so this is whole float4s.
@@ -281,15 +240,6 @@ impl Network {
             compose_params: constant_buffer::<ComposeParams>(gpu)?,
             buffers: None,
         })
-    }
-
-    /// Tests: run every layer with the generic conv.hlsl.
-    #[cfg(test)]
-    fn without_fixed(mut self) -> Self {
-        for l in &mut self.layers {
-            l.fixed = None;
-        }
-        self
     }
 
     pub fn name(&self) -> &str {
@@ -369,28 +319,18 @@ impl Network {
                     0,
                     0,
                 );
-                let blocks = match &l.fixed {
-                    // All output channels per thread: one block.
-                    Some((cs, cb)) => {
-                        ctx.CSSetShader(cs, None);
-                        ctx.CSSetConstantBuffers(
-                            0,
-                            Some(&[Some(self.layer_params.clone()), Some(cb.clone())]),
-                        );
-                        1
-                    }
-                    None => {
-                        ctx.CSSetShader(&self.conv, None);
-                        ctx.CSSetConstantBuffers(0, Some(&[Some(self.layer_params.clone())]));
-                        l.out_ch.div_ceil(OC_BLOCK)
-                    }
-                };
+                ctx.CSSetShader(&self.conv, None);
+                ctx.CSSetConstantBuffers(0, Some(&[Some(self.layer_params.clone())]));
                 ctx.CSSetShaderResources(
                     0,
                     Some(&[Some(frame.clone()), Some(self.weights.clone()), src]),
                 );
                 ctx.CSSetUnorderedAccessViews(0, 1, Some([Some(out.write.clone())].as_ptr()), None);
-                ctx.Dispatch(pos.0.div_ceil(GROUP), pos.1.div_ceil(GROUP), blocks);
+                ctx.Dispatch(
+                    pos.0.div_ceil(GROUP),
+                    pos.1.div_ceil(GROUP),
+                    l.out_ch.div_ceil(OC_BLOCK),
+                );
                 ctx.CSSetShaderResources(0, Some(&[None, None, None]));
                 ctx.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
             }
@@ -452,24 +392,11 @@ mod tests {
         (pack, serde_like::parse(&text))
     }
 
-    /// Runs a golden pack on WARP and compares with PyTorch (within 1/255),
-    /// with the fixed-shape convs and, separately, the generic one.
+    /// Runs a golden pack on WARP and compares with PyTorch (within 1/255).
     fn check(name: &str) {
-        check_with(name, true);
-        check_with(name, false);
-    }
-
-    fn check_with(name: &str, fixed: bool) {
         let (pack, g) = golden(name);
         let gpu = Gpu::warp().unwrap();
         let mut net = Network::new(&gpu, &pack).unwrap();
-        assert!(
-            net.layers.iter().all(|l| l.fixed.is_some()),
-            "{name}: a layer has no conv_fixed variant"
-        );
-        if !fixed {
-            net = net.without_fixed();
-        }
         assert_eq!(
             net.output_size(g.width, g.height),
             Some((g.out_width, g.out_height))
@@ -502,7 +429,7 @@ mod tests {
         }
         assert!(
             worst <= 1,
-            "{name} (fixed: {fixed}): GPU differs from PyTorch by up to {worst}/255"
+            "{name}: GPU differs from PyTorch by up to {worst}/255"
         );
     }
 
@@ -630,6 +557,7 @@ mod bench {
         }
     }
 
+    /// After a warm-up: GPUs raise their clocks only after a moment of load.
     #[test]
     #[ignore = "needs a GPU and a local pack"]
     fn bench_passes() {
@@ -655,7 +583,13 @@ mod bench {
             .chain(["compose".to_string()])
             .collect();
         let mut sums = vec![0.0f64; passes];
-        let iters = 50;
+        let iters = 200;
+        let warm = std::time::Instant::now();
+        while warm.elapsed().as_secs() < 3 {
+            net.run(&gpu, &src, (w, h), &dst, (ow, oh)).unwrap();
+            // SAFETY: plain call on our live context.
+            unsafe { gpu.context.Flush() };
+        }
         for it in 0..iters + 5 {
             let disjoint = query(&gpu, D3D11_QUERY_TIMESTAMP_DISJOINT);
             let stamps: Vec<ID3D11Query> = (0..=passes)

@@ -19,25 +19,6 @@ const SHADERS: &[(&str, &str, &str)] = &[
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
 const INCLUDES: &[&str] = &["bicubic_common.hlsli", "conv_common.hlsli"];
-/// conv_fixed.hlsl variants (#67): (input channels, output channels / 4,
-/// rounded up). A layer of another shape uses the generic conv.hlsl.
-/// Each variant takes FXC up to about a minute (every loop is unrolled),
-/// so they compile in parallel; keep the list to shapes packs use.
-const CONV_FIXED: &[(u32, u32)] = &[
-    // golden test packs (crates/gpu/tests/golden): 8 channels
-    (3, 2),
-    (12, 2),
-    (8, 2),
-    (8, 3),
-    (8, 7),
-    // 1.5x block 32x3 (DECISIONS #1)
-    (12, 8),
-    (32, 8),
-    (32, 7),
-];
-/// A constant buffer holds at most 4096 float4s.
-const MAX_CB_FLOAT4S: u32 = 4096;
-
 fn main() {
     println!("cargo:rerun-if-env-changed=XRENDER_FXC");
     // Off Windows the crate compiles to nothing, so there is nothing to build.
@@ -66,34 +47,6 @@ fn main() {
             &out.join(format!("{name}.cso")),
         );
     }
-
-    // conv_fixed variants, in parallel, plus a table for network.rs.
-    let src = shaders.join("conv_fixed.hlsl");
-    println!("cargo:rerun-if-changed={}", src.display());
-    let mut table = String::from(
-        "/// (input channels, output channels / 4, compiled conv_fixed.hlsl)\n\
-         pub(crate) const CONV_FIXED: &[(u32, u32, &[u8])] = &[\n",
-    );
-    std::thread::scope(|s| {
-        for &(ic, oc4) in CONV_FIXED {
-            assert!(
-                (ic * 9 + 1) * oc4 <= MAX_CB_FLOAT4S,
-                "conv_fixed {ic}x{oc4}: weights don't fit a constant buffer"
-            );
-            let dst = out.join(format!("conv_fixed_{ic}_{oc4}.cso"));
-            table.push_str(&format!(
-                "    ({ic}, {oc4}, include_bytes!({:?})),\n",
-                dst.display().to_string()
-            ));
-            let (fxc, src) = (&fxc, &src);
-            s.spawn(move || {
-                let defines = [format!("IN_CH={ic}"), format!("OC4={oc4}")];
-                compile(fxc, src, "main", "cs_5_0", &defines, &dst);
-            });
-        }
-    });
-    table.push_str("];\n");
-    std::fs::write(out.join("conv_fixed.rs"), table).expect("write conv_fixed.rs");
 }
 
 /// Runs FXC once; a failure fails the build with FXC's message.
