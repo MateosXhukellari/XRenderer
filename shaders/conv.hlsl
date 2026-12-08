@@ -57,12 +57,15 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 
     for (uint ic0 = 0; ic0 < in_ch; ic0 += IC_STEP)
     {
-        for (uint q = t; q < IC_STEP * TX * TY; q += 64)
+        // Each tile position once (clamped: replicate padding), all IC_STEP
+        // channels there.
+        for (uint r = t; r < TX * TY; r += 64)
         {
-            uint c = q / (TX * TY);
-            uint r = q % (TX * TY);
-            tile[c][r / TX][r % TX] =
-                (ic0 + c < in_ch) ? read_in(ic0 + c, origin + int2(r % TX, r / TX)) : 0.0;
+            uint ty = r / TX;
+            uint tx = r % TX;
+            int2 p = clamp(origin + int2(tx, ty), int2(0, 0), int2(size) - 1);
+            [unroll] for (uint c = 0; c < IC_STEP; c++)
+                tile[c][ty][tx] = (ic0 + c < in_ch) ? read_at(ic0 + c, p) : 0.0;
         }
         GroupMemoryBarrierWithGroupSync();
 

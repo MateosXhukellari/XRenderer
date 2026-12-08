@@ -19,9 +19,9 @@ Texture2D<float4> frame : register(t0);
 StructuredBuffer<float> src : register(t2);
 RWStructuredBuffer<float> dst : register(u0);
 
-float read_in(uint c, int2 p)
+// Input channel c at position p, which must be inside the image.
+float read_at(uint c, int2 p)
 {
-    p = clamp(p, int2(0, 0), int2(size) - 1);
     float v;
     if (first != 0)
     {
@@ -36,4 +36,10 @@ float read_in(uint c, int2 p)
         v = src[(c * size.y + uint(p.y)) * size.x + uint(p.x)];
     }
     return v;
+}
+
+// Input channel c at position p; outside the image repeats the edge.
+float read_in(uint c, int2 p)
+{
+    return read_at(c, clamp(p, int2(0, 0), int2(size) - 1));
 }
