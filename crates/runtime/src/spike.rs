@@ -6,14 +6,15 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use xrender_gpu::{
-    Gpu, Network, OutputWindow, Presenter, TargetWindow, WindowCapture, set_dpi_aware,
+    EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, TargetWindow, WindowCapture,
+    set_dpi_aware,
 };
 use xrender_pack::Pack;
 
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--windowed [--scale F]] [--no-border] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--windowed [--scale F]] [--no-border] [--probe] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -25,6 +26,9 @@ pub const USAGE: &str =
   --scale F        with --windowed: output size = captured size x F
                    (default 1.5; the overlay always fills the monitor)
   --no-border      hide the green frame that shows XRender is running
+  --probe          print how hard the game's edges are, once a second (#75):
+                   numbers only, nothing is saved. Compare with
+                   `python -m xrender_train.edges`
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -36,6 +40,7 @@ pub struct Args {
     pub windowed: bool,
     pub scale: f32,
     pub border: bool,
+    pub probe: bool,
     pub debug: bool,
 }
 
@@ -48,6 +53,7 @@ impl Args {
             windowed: false,
             scale: 1.5,
             border: true,
+            probe: false,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -71,6 +77,7 @@ impl Args {
                         .ok_or_else(|| format!("--scale: {f:?} is not a number from 1 to 4"))?;
                 }
                 "--no-border" => args.border = false,
+                "--probe" => args.probe = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -130,6 +137,23 @@ impl std::fmt::Display for Vram {
         match self.0 {
             Some((used, budget)) => write!(f, "{} / {} MB", used >> 20, budget >> 20),
             None => f.write_str("n/a"),
+        }
+    }
+}
+
+/// "median 0.97, hard steps 87.3% (N edges)" for an edge histogram (#75).
+struct Edges(EdgeStats);
+
+impl std::fmt::Display for Edges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.median() {
+            Some(m) => write!(
+                f,
+                "median steepness {m:.2}, hard steps {:.1}% ({} edges)",
+                100.0 * self.0.hard_share(),
+                self.0.edges()
+            ),
+            None => f.write_str("no strong edges"),
         }
     }
 }
@@ -228,6 +252,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
     }
     presenter.set_border(args.border);
+    let mut probe = if args.probe {
+        println!(
+            "edge probe on: median edge steepness ~1.0 = no anti-aliasing, ~0.7 = supersampled, ~0.5 = blurred (FXAA/TAA)"
+        );
+        Some(EdgeProbe::new(&gpu)?)
+    } else {
+        None
+    };
+    let mut probe_total = EdgeStats {
+        counts: [0; xrender_gpu::EDGE_BINS],
+    };
     if let Some(first) = capture.frame() {
         presenter.present(&gpu, first)?;
     }
@@ -284,6 +319,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                         println!("now upscaling with: {now}");
                     }
                     pass.present = t.elapsed();
+                    if let Some(p) = &probe {
+                        p.add(&gpu, frame);
+                    }
                     stats.present_cpu.add(pass.present);
                     stats.presented += 1;
                     slot = false;
@@ -299,10 +337,23 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         if let Some(d) = presenter.upscale_gpu_time(&gpu) {
             stats.upscale_gpu.add(d);
         }
+        if let Some(e) = probe.as_mut().and_then(|p| p.poll(&gpu)) {
+            for (t, c) in probe_total.counts.iter_mut().zip(e.counts) {
+                *t += c;
+            }
+            println!(
+                "[{:>8.3} s] edges: {}",
+                started.elapsed().as_secs_f64(),
+                Edges(e)
+            );
+        }
         let now = Instant::now();
         watch.pass(now, now - pass_start, &pass);
         if second.elapsed() >= Duration::from_secs(1) {
             watch.title(now, &args.window, target);
+            if let Some(p) = &mut probe {
+                p.flush(&gpu);
+            }
             println!(
                 "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}",
                 now.duration_since(started).as_secs_f64(),
@@ -331,6 +382,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         "upscale GPU time: {} ({} samples)",
         total.upscale_gpu, total.upscale_gpu.count
     );
+    if probe.is_some() {
+        println!("edges over the run: {}", Edges(probe_total));
+    }
     Ok(())
 }
 
@@ -351,6 +405,7 @@ mod tests {
         assert!(!a.windowed);
         assert_eq!(a.scale, 1.5);
         assert!(a.border);
+        assert!(!a.probe);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -367,6 +422,7 @@ mod tests {
             "--scale",
             "2",
             "--no-border",
+            "--probe",
             "--no-debug",
         ])
         .unwrap();
@@ -379,6 +435,7 @@ mod tests {
                 windowed: true,
                 scale: 2.0,
                 border: false,
+                probe: true,
                 debug: false
             }
         );

@@ -14,6 +14,8 @@
 //!   overlay over the game, #12) and its paced swap chain. The presenter
 //!   upscales each frame to the window's size with a compute shader (#13,
 //!   `upscale.rs`; shaders are compiled by `build.rs` with FXC).
+//! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
+//!   of numbers (#75), to match the training data to the game.
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
@@ -24,6 +26,7 @@ mod clock;
 mod device;
 mod network;
 mod present;
+mod probe;
 #[cfg(test)]
 mod testutil;
 mod timing;
@@ -34,6 +37,7 @@ pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
 pub use device::Gpu;
 pub use network::Network;
 pub use present::Presenter;
+pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
 pub use window::{OutputWindow, set_dpi_aware};
 
 /// Errors from Windows APIs (an HRESULT plus a message).

@@ -16,6 +16,7 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("bicubic", "main", "cs_5_0"),
     ("conv", "main", "cs_5_0"),
     ("compose", "main", "cs_5_0"),
+    ("edge_probe", "main", "cs_5_0"),
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
 const INCLUDES: &[&str] = &["bicubic_common.hlsli", "conv_common.hlsli"];
