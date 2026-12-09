@@ -31,10 +31,12 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow,
+    FindWindowW, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
 };
 use windows::core::{HSTRING, Interface, PCWSTR};
 
+use crate::clock::now_100ns;
 use crate::{Gpu, Result};
 
 /// Two buffers: one the OS writes into while we read the other.
@@ -42,7 +44,8 @@ const POOL_BUFFERS: i32 = 2;
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
 /// A top-level window of another program, found by its exact title.
-#[derive(Clone, Copy)]
+/// Two values are equal when they are the same window (the same handle).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TargetWindow(pub(crate) HWND);
 
 impl TargetWindow {
@@ -74,6 +77,60 @@ impl TargetWindow {
     pub fn is_minimized(&self) -> bool {
         // SAFETY: IsIconic accepts any handle value.
         unsafe { IsIconic(self.0) }.as_bool()
+    }
+
+    /// The window that has the keyboard now, whichever program owns it.
+    /// None while no window has it (e.g. during a switch). For #72's log.
+    pub fn foreground() -> Option<Self> {
+        // SAFETY: no arguments; returns a null handle when there is none.
+        let hwnd = unsafe { GetForegroundWindow() };
+        (!hwnd.is_invalid()).then_some(Self(hwnd))
+    }
+
+    /// The handle's value, to tell windows apart in logs.
+    pub fn id(&self) -> usize {
+        self.0.0 as usize
+    }
+
+    /// The title bar text (empty if none or if the window is gone).
+    pub fn title(&self) -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: `buf` is a writable buffer; the length is passed with it.
+        let n = unsafe { GetWindowTextW(self.0, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// The window class name, which names the kind of window (a game's
+    /// main window, a console, a menu...). Empty if the window is gone.
+    pub fn class_name(&self) -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: as in `title`.
+        let n = unsafe { GetClassNameW(self.0, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// The id of the process that owns the window (0 if it is gone).
+    pub fn process_id(&self) -> u32 {
+        let mut pid = 0;
+        // SAFETY: `pid` is a writable u32; stale handles just return 0.
+        unsafe { GetWindowThreadProcessId(self.0, Some(&mut pid)) };
+        pid
+    }
+
+    pub fn is_visible(&self) -> bool {
+        // SAFETY: IsWindowVisible accepts any handle value.
+        unsafe { IsWindowVisible(self.0) }.as_bool()
+    }
+
+    /// The client area's size in pixels, or None if the window is gone.
+    pub fn client_size(&self) -> Option<(u32, u32)> {
+        let mut r = RECT::default();
+        // SAFETY: `r` is a writable RECT; stale handles just fail.
+        unsafe { GetClientRect(self.0, &mut r) }.ok()?;
+        Some((
+            (r.right - r.left).max(0) as u32,
+            (r.bottom - r.top).max(0) as u32,
+        ))
     }
 
     /// Where the client area sits inside the image WGC captures, in pixels.
@@ -192,6 +249,14 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
+    /// Milliseconds from WGC's timestamp to now. Normally small or negative
+    /// (the timestamp is the vblank DWM will show the frame at, which can be
+    /// ahead); a large value means the frame reached us late (#72). None
+    /// without a timestamp.
+    pub fn age_ms(&self) -> Option<f64> {
+        self.captured.map(|t| (now_100ns() - t) as f64 / 10_000.0)
+    }
+
     fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,

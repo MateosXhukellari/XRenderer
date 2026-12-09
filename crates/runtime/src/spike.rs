@@ -10,6 +10,8 @@ use xrender_gpu::{
 };
 use xrender_pack::Pack;
 
+use crate::watch::{Pass, Watch};
+
 pub const USAGE: &str =
     "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--windowed [--scale F]] [--no-border] [--debug | --no-debug]
 
@@ -240,15 +242,32 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // take the newest captured frame and present it. Waiting first means the
     // frame we pick is as fresh as possible when it goes on screen.
     let mut slot = false;
+    // Timestamped lines for unusual events: frame gaps, stalls, focus (#72).
+    let mut watch = Watch::new(started);
+    watch.title(Instant::now(), &args.window, target);
 
-    while window.pump() && target.is_alive() && deadline.is_none_or(|d| Instant::now() < d) {
+    loop {
+        let pass_start = Instant::now();
+        let mut pass = Pass::default();
+        let open = window.pump();
+        pass.pump = pass_start.elapsed();
+        if !(open && target.is_alive() && deadline.is_none_or(|d| Instant::now() < d)) {
+            break;
+        }
+        watch.windows(Instant::now(), target);
         if !slot {
+            let t = Instant::now();
             // A short timeout keeps the window responsive if nothing shows.
             slot = presenter.wait_for_slot(Duration::from_millis(50));
+            pass.wait = t.elapsed();
         }
         if slot {
-            match capture.latest_frame()? {
+            let t = Instant::now();
+            let latest = capture.latest_frame()?;
+            pass.capture = t.elapsed();
+            match latest {
                 Some(frame) => {
+                    watch.frame(Instant::now(), frame.age_ms());
                     if (frame.width, frame.height) != size {
                         size = (frame.width, frame.height);
                         println!("resized: {}x{}", size.0, size.1);
@@ -264,7 +283,8 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                         };
                         println!("now upscaling with: {now}");
                     }
-                    stats.present_cpu.add(t.elapsed());
+                    pass.present = t.elapsed();
+                    stats.present_cpu.add(pass.present);
                     stats.presented += 1;
                     slot = false;
                 }
@@ -274,13 +294,18 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
         if let Some(d) = presenter.displayed_latency() {
             stats.added.add(d);
+            watch.latency(Instant::now(), d);
         }
         if let Some(d) = presenter.upscale_gpu_time(&gpu) {
             stats.upscale_gpu.add(d);
         }
+        let now = Instant::now();
+        watch.pass(now, now - pass_start, &pass);
         if second.elapsed() >= Duration::from_secs(1) {
+            watch.title(now, &args.window, target);
             println!(
-                "{:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}",
+                "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}",
+                now.duration_since(started).as_secs_f64(),
                 stats.presented,
                 stats.upscale_gpu,
                 stats.present_cpu,
