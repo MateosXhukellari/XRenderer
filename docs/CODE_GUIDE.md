@@ -253,6 +253,21 @@ steps for the user are in `DATASET.md`.
   display scaling, Windows reports scaled sizes (1536x864 instead of
   1920x1080) and the region would be wrong.
 
+### 3.12 `edges.py`: how hard the edges are (#75)
+
+`python -m xrender_train.edges [--data DIR]` measures **edge steepness**,
+the same measure as the runtime's `--probe`, so the game's numbers and the
+training data's compare directly. At each strong edge (luma rises by at
+least 0.2 over 3 pixels), it takes the steepest 1-pixel step divided by
+that 3-pixel rise, into a 20-bin histogram. **Anti-aliasing** (AA) smooths
+the jagged edges a renderer draws; this measure shows how much was done.
+On rendered shapes: no AA gives a median of 0.97 (87% hard steps), 4x
+supersampling 0.70 (7.5%), a post-process blur like FXAA or TAA 0.48 (0%).
+The Poly Haven set reads 0.66 (8.5%): photos have no perfectly sharp
+edges. Must match `shaders/edge_probe.hlsl` exactly (luma weights,
+threshold, peak rule, bins); the tests in both languages use the same
+cases.
+
 ## 4. Model packs in Rust (`crates/pack`)
 
 ### 4.1 `xrender_pack::Pack`
@@ -352,6 +367,14 @@ class), and changes to the **game window** (client size, minimized,
 visible, or another window taking its title). So a freeze reads as: a gap
 with no stall means the game sent no frames; a stall names our slow step.
 The checks are a few user32 calls per pass and allocate only when they log.
+
+**Edge probe** (`--probe`, `probe.rs`, `shaders/edge_probe.hlsl`, #75):
+a compute pass adds each frame's edge-steepness histogram (section 3.12)
+into a 20-number GPU buffer. Once a second the buffer is copied to a
+staging buffer (one the CPU can read) and cleared, and the copy is read
+when the GPU has finished it, without waiting. Only the 20 counts reach
+the CPU: no pixels are copied or saved. It prints the median steepness and
+the share of hard steps each second and for the whole run.
 
 The pieces, all in `crates/gpu`:
 
