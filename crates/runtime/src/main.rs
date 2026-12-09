@@ -14,6 +14,8 @@
 
 #[cfg(windows)]
 mod spike;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(windows)]
 fn main() {

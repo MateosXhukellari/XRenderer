@@ -340,6 +340,19 @@ Present, the upscale pass's GPU time and VRAM use (#15), and the added
 latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
+**Event log** (`runtime/src/watch.rs`, #72): each line starts with the
+seconds since start (`[  12.345 s]`), and so does the stats line. Unusual
+events get their own line: a **frame gap** (no new game frame for 100 ms or
+more, with the new frame's age: how long after WGC's timestamp it reached
+us), a **loop stall** (one pass of the loop took 100 ms or more, split into
+messages / wait / capture / upscale+Present), a **latency spike** (100 ms
+or more added), every change of the window with the **keyboard** (marked
+the game, NOT the game, or XRender itself, with process id, title and
+class), and changes to the **game window** (client size, minimized,
+visible, or another window taking its title). So a freeze reads as: a gap
+with no stall means the game sent no frames; a stall names our slow step.
+The checks are a few user32 calls per pass and allocate only when they log.
+
 The pieces, all in `crates/gpu`:
 
 - **`Gpu`** (`device.rs`): the D3D11 device (creates GPU resources) and its
