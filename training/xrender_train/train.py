@@ -6,11 +6,16 @@ Usage (from training/):
     python -m xrender_train.train --data ../data/polyhaven --save runs/m.pt   # scenes on disk
     # LR made from hr.png on the fly, drawn per sample from a weighted mix (#77):
     python -m xrender_train.train --data ../data/polyhaven-1.5x --channels 32 --degrade point=3,area=1
+    # plus rendered no-AA shape pairs with hard edges, 40% of each batch (#86):
+    python -m xrender_train.train --data ../data/polyhaven-1.5x --channels 32 --degrade point=3,area=1 --shapes 0.4
 
 With --data, scenes are split into train and validation by whole scene, and a
 gate report (per-scene PSNR vs bicubic) is printed at the end. With --degrade,
 validation scores every degradation in the mix, one gate report each; the
-PSNR logged during training is their unweighted mean.
+PSNR logged during training is their unweighted mean. With --shapes, that
+share of each batch is rendered pairs (render.py) textured from the training
+scenes, and a "rendered shapes" section (textured from the validation
+scenes) is added to validation and the gate report.
 
 Always trains in fp32: GTX 16xx cards have known fp16 problems in PyTorch.
 """
@@ -30,6 +35,7 @@ from .gate import load_checked, report, score_scenes
 from .metrics import psnr
 from .degrade import DESCRIPTIONS, Mixer, format_mix, parse_mix
 from .pairs import RealPairs, degrade_scenes, split_scenes
+from .render import render_scenes
 from .model import ResidualUpscaler, bicubic, norm_scale
 
 
@@ -51,6 +57,9 @@ class TrainConfig:
     data: str = ""  # folder of real scene folders; empty = synthetic data
     val_fraction: float = 0.2  # share of real scenes held out for validation
     degrade: str = ""  # with data: LR from hr.png, e.g. "point=3,area=1"; empty = the scenes' lr.png
+    shapes: float = 0.0  # with data: share of each batch from rendered no-AA shape pairs (#86)
+    shapes_count: int = 128  # rendered pairs for training (validation gets a quarter)
+    shapes_size: int = 256  # LR size of each rendered pair
 
 
 @dataclass
@@ -87,6 +96,11 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
     device = pick_device(cfg.device)
     if cfg.degrade and not cfg.data:
         raise ValueError("--degrade needs --data (synthetic data is always area-downscaled)")
+    if not 0.0 <= cfg.shapes < 1.0:
+        raise ValueError(f"--shapes {cfg.shapes}: a share of the batch, from 0 up to (not including) 1")
+    if cfg.shapes and not cfg.data:
+        raise ValueError("--shapes needs --data (its hr.png are the shapes' textures)")
+    shape_set = None
     if cfg.data:
         train_scenes, val_scenes = split_scenes(load_checked(Path(cfg.data), log=log), cfg.val_fraction, cfg.seed)
         mix = parse_mix(cfg.degrade) if cfg.degrade else []
@@ -98,6 +112,15 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
             val_sets = {n: degrade_scenes(val_scenes, n) for n, _ in mix}
         else:
             val_sets = {"": val_scenes}
+        if cfg.shapes:
+            # Textures split like the scenes, so validation shapes show unseen textures.
+            train_shapes = render_scenes([s.hr for s in train_scenes], cfg.shapes_count, cfg.shapes_size, scale, cfg.seed)
+            val_shapes = render_scenes(
+                [s.hr for s in val_scenes], max(1, cfg.shapes_count // 4), cfg.shapes_size, scale, cfg.seed + 10_000
+            )
+            shape_set = RealPairs(train_shapes, seed=cfg.seed + 1)
+            val_sets["shapes"] = val_shapes
+            log(f"rendered shapes: {len(train_shapes)} train, {len(val_shapes)} validation, {cfg.shapes:.0%} of each batch")
 
         def validate(m: ResidualUpscaler) -> tuple[float, float]:
             scores = [x for v in val_sets.values() for x in score_scenes(m, v, device)]
@@ -120,7 +143,11 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
         f"macs/lr_px={model.macs_per_lr_pixel()}")
     t0 = time.perf_counter()
     for step in range(1, cfg.steps + 1):
-        lr, hr = train_set.batch(cfg.batch, cfg.lr_crop)
+        n_shapes = round(cfg.batch * cfg.shapes) if shape_set else 0
+        lr, hr = train_set.batch(cfg.batch - n_shapes, cfg.lr_crop)
+        if n_shapes:
+            slr, shr = shape_set.batch(n_shapes, cfg.lr_crop)
+            lr, hr = torch.cat([lr, slr]), torch.cat([hr, shr])
         lr, hr = lr.to(device), hr.to(device)
         loss = F.l1_loss(model(lr), hr)  # L1 keeps edges sharper than L2
         opt.zero_grad(set_to_none=True)
@@ -135,12 +162,18 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
     seconds = time.perf_counter() - t0
     gate = ""
     if cfg.data:
-        title = f"{cfg.channels}x{cfg.depth}, {cfg.steps} steps, {len(val_scenes)} validation scenes"
+        title = f"{cfg.channels}x{cfg.depth}, {cfg.steps} steps"
         gate = "\n".join(
-            report(score_scenes(model, v, device), title + (f", LR {DESCRIPTIONS[n]}" if n else ""))
+            report(score_scenes(model, v, device), f"{title}, {len(v)} validation scenes" + _lr_label(n))
             for n, v in val_sets.items()
         )
     return TrainResult(model.cpu(), pb, pm, seconds, gate)
+
+
+def _lr_label(name: str) -> str:
+    if name == "shapes":
+        return ", LR rendered shapes (no AA, #86)"
+    return f", LR {DESCRIPTIONS[name]}" if name else ""
 
 
 def main(argv: list[str] | None = None) -> int:
