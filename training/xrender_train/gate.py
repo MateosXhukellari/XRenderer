@@ -14,8 +14,10 @@ when the gate fails.
 Usage (from training/), on a state_dict saved by `train --save`:
     python -m xrender_train.gate --data ../data/polyhaven-1.5x --weights runs/m.pt --channels 32 --degrade all
 
-FSR 1 is not in the table yet. Comparing against it is part of #9's "done
-when" and is still to do.
+FSR 1 (fsr.py, #81) is the second baseline: its EASU upscale without the
+RCAS sharpening pass, because RCAS lowers PSNR on all but the blurred LR
+(8 Poly Haven scenes, 1.5x: point -3.6 dB, area -0.6). The gate rule is
+against bicubic only; the FSR 1 column shows where the model stands.
 """
 
 import argparse
@@ -27,6 +29,7 @@ from pathlib import Path
 import torch
 
 from .degrade import DEGRADATIONS, DESCRIPTIONS
+from .fsr import fsr1
 from .metrics import psnr
 from .model import ResidualUpscaler, bicubic
 from .pairs import Scene, check_alignment, degrade_scenes, load_scene, scene_dirs, split_scenes, to_float
@@ -39,6 +42,7 @@ class SceneScore:
     name: str
     psnr_bicubic: float
     psnr_model: float
+    psnr_fsr: float | None = None  # FSR 1 EASU; None when not scored
 
     @property
     def gain(self) -> float:
@@ -46,7 +50,10 @@ class SceneScore:
 
 
 @torch.no_grad()
-def score_scenes(model: ResidualUpscaler, scenes: list[Scene], device: torch.device) -> list[SceneScore]:
+def score_scenes(
+    model: ResidualUpscaler, scenes: list[Scene], device: torch.device, fsr: bool = True
+) -> list[SceneScore]:
+    """PSNR of bicubic, the model and (if `fsr`) FSR 1 EASU against HR, per scene."""
     was_training = model.training
     model.eval()
     border = math.ceil(model.scale * 2)
@@ -54,28 +61,43 @@ def score_scenes(model: ResidualUpscaler, scenes: list[Scene], device: torch.dev
     for s in scenes:
         lr = to_float(s.lr).unsqueeze(0).to(device)
         hr = to_float(s.hr).unsqueeze(0).to(device)
-        out.append(SceneScore(s.name, psnr(bicubic(lr, model.scale), hr, border), psnr(model(lr), hr, border)))
+        out.append(SceneScore(
+            s.name,
+            psnr(bicubic(lr, model.scale), hr, border),
+            psnr(model(lr), hr, border),
+            psnr(fsr1(lr, model.scale, sharpness=None), hr, border) if fsr else None,
+        ))
     model.train(was_training)
     return out
 
 
+def _mean(values: list[float | None]) -> float | None:
+    return None if any(v is None for v in values) else sum(values) / len(values)  # type: ignore[arg-type]
+
+
 def report(scores: list[SceneScore], title: str) -> str:
+    has_fsr = all(s.psnr_fsr is not None for s in scores)
+    fsr_head = " FSR 1 |" if has_fsr else ""
     lines = [
         f"#### {title}",
         "",
-        "| Scene | Bicubic | Model | Gain |",
-        "|---|---|---|---|",
+        f"| Scene | Bicubic |{fsr_head} Model | Gain |",
+        "|---|---|---|---|" + ("---|" if has_fsr else ""),
     ]
     for s in scores:
-        lines.append(f"| {s.name} | {s.psnr_bicubic:.2f} dB | {s.psnr_model:.2f} dB | {s.gain:+.2f} dB |")
+        fsr = f" {s.psnr_fsr:.2f} dB |" if has_fsr else ""
+        lines.append(f"| {s.name} | {s.psnr_bicubic:.2f} dB |{fsr} {s.psnr_model:.2f} dB | {s.gain:+.2f} dB |")
     n = len(scores)
     mb = sum(s.psnr_bicubic for s in scores) / n
     mm = sum(s.psnr_model for s in scores) / n
+    mf = _mean([s.psnr_fsr for s in scores])
     wins = sum(s.gain > 0 for s in scores)
+    fsr = f" {mf:.2f} dB |" if has_fsr else ""
     lines += [
-        f"| **mean** | {mb:.2f} dB | {mm:.2f} dB | {mm - mb:+.2f} dB |",
+        f"| **mean** | {mb:.2f} dB |{fsr} {mm:.2f} dB | {mm - mb:+.2f} dB |",
         "",
-        f"The model beats bicubic on {wins} of {n} validation scenes. FSR 1 not compared yet.",
+        f"The model beats bicubic on {wins} of {n} validation scenes"
+        + (f" and FSR 1 on {sum(s.psnr_model > s.psnr_fsr for s in scores)}." if has_fsr else "."),  # type: ignore[operator]
     ]
     return "\n".join(lines) + "\n"
 
@@ -96,6 +118,10 @@ class DegradationScore:
     @property
     def psnr_model(self) -> float:
         return sum(s.psnr_model for s in self.scores) / len(self.scores)
+
+    @property
+    def psnr_fsr(self) -> float | None:
+        return _mean([s.psnr_fsr for s in self.scores])
 
     @property
     def gain(self) -> float:
@@ -135,12 +161,16 @@ def gate_report(results: list[DegradationScore], title: str) -> str:
     lines = [
         f"### {title}",
         "",
-        "| LR | Bicubic | Model | Gain | Gate |",
-        "|---|---|---|---|---|",
+        "| LR | Bicubic | FSR 1 | Model | Gain | vs FSR 1 | Gate |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in results:
         verdict = "pass" if r.passed else "**FAIL**"
-        lines.append(f"| {r.label} | {r.psnr_bicubic:.2f} dB | {r.psnr_model:.2f} dB | {r.gain:+.2f} dB | {verdict} |")
+        f = r.psnr_fsr
+        fsr, vs = (f"{f:.2f} dB", f"{r.psnr_model - f:+.2f} dB") if f is not None else ("-", "-")
+        lines.append(
+            f"| {r.label} | {r.psnr_bicubic:.2f} dB | {fsr} | {r.psnr_model:.2f} dB | {r.gain:+.2f} dB | {vs} | {verdict} |"
+        )
     ok = gate_passed(results)
     lines += [
         "",

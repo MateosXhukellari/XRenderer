@@ -148,7 +148,7 @@ def test_gate_rule_allows_at_most_a_tenth_of_a_db_loss():
     assert ok.passed and edge.passed and not bad.passed  # bad: mean -0.25 dB
     assert gate_passed([ok, edge]) and not gate_passed([ok, bad])
     text = gate_report([ok, bad], "t")
-    assert "| point-sampled (no anti-aliasing) | 30.00 dB | 29.75 dB | -0.25 dB | **FAIL** |" in text
+    assert "| point-sampled (no anti-aliasing) | 30.00 dB | - | 29.75 dB | -0.25 dB | - | **FAIL** |" in text
     assert "Gate FAILED" in text and text.count("| **mean** |") == 2
 
 

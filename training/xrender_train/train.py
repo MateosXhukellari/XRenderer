@@ -102,7 +102,7 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
             val_sets = {"": val_scenes}
 
         def validate(m: ResidualUpscaler) -> tuple[float, float]:
-            scores = [x for v in val_sets.values() for x in score_scenes(m, v, device)]
+            scores = [x for v in val_sets.values() for x in score_scenes(m, v, device, fsr=False)]
             n = len(scores)
             return sum(x.psnr_bicubic for x in scores) / n, sum(x.psnr_model for x in scores) / n
     else:

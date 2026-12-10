@@ -237,7 +237,7 @@ It scores the model and bicubic against the real HR image on every
 validation scene and prints a Markdown table (per-scene PSNR, gain, mean, and
 how many scenes the model wins). `python -m xrender_train.gate --weights
 runs/m.pt` re-scores a saved model; use the same `--seed` as training so the
-split matches. FSR 1 isn't compared yet.
+split matches. Each table also has an **FSR 1** column (section 3.13).
 
 `--degrade all` (#79) remakes LR from `hr.png` with each degradation in
 `degrade.py` and prints a summary row per degradation, then the per-scene
@@ -290,6 +290,34 @@ The Poly Haven set reads 0.66 (8.5%): photos have no perfectly sharp
 edges. Must match `shaders/edge_probe.hlsl` exactly (luma weights,
 threshold, peak rule, bins); the tests in both languages use the same
 cases.
+
+### 3.13 `fsr.py`: AMD FSR 1, the second baseline (#81)
+
+FSR 1 is the free upscaler many games ship. It is two passes. **EASU**
+reads 12 LR pixels around each output pixel, estimates the edge direction
+from luma, and filters with a Lanczos-like kernel stretched along the edge,
+clamped to the 4 nearest LR pixels so it can't ring (overshoot halos).
+**RCAS** then sharpens with a 5-pixel cross, as much as it can without
+clipping. `fsr1(lr, scale, sharpness)` runs both; `sharpness=None` skips
+RCAS.
+
+It is a port of the 32-bit path of AMD's `ffx_fsr1.h` (MIT; the notice is
+in the file), including its bit-trick reciprocals such as `rcp_lo`, so
+flat areas behave as on the GPU. Tests check flat images stay flat, no
+ringing past the 4 nearest pixels, a smooth ramp is followed, and a
+diagonal edge comes out closer to the truth than bilinear. Nothing yet
+compares it with the real shader; that comes if FSR 1 goes into the runtime.
+
+The gate scores **EASU only**: RCAS lowers PSNR on every degradation but
+the blurred one (1.5x Poly Haven: point -3.6 dB, area -0.6). Numbers on 8
+validation scenes, 1.5x:
+
+| LR | Bicubic | FSR 1 | 32x3, area-trained | 32x3, even mix |
+|---|---|---|---|---|
+| area | 33.77 dB | 33.44 dB | 35.76 dB | 34.73 dB |
+| point | 33.01 dB | 33.11 dB | 27.28 dB | 33.13 dB |
+| bilinear | 35.03 dB | 34.52 dB | 32.30 dB | 34.99 dB |
+| blur-area | 32.40 dB | 32.14 dB | 33.58 dB | 33.58 dB |
 
 ## 4. Model packs in Rust (`crates/pack`)
 
@@ -593,6 +621,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
 | `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, `train --degrade` gates all four degradations, and the gate rule fails a mean loss over 0.1 dB (exit code 1). |
+| `test_fsr.py` | The fast reciprocals are close and finite at 0, flat images stay flat, EASU doesn't ring and follows ramps and diagonal edges, RCAS sharpens only where it can't clip, and reports get an FSR 1 column. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
