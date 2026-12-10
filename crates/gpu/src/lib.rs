@@ -16,6 +16,8 @@
 //!   `upscale.rs`; shaders are compiled by `build.rs` with FXC).
 //!   With [`Presenter::set_compare`] the left half is bicubic and the right
 //!   half the model (#83, `compare.rs`).
+//! - [`CursorLock`] + [`SystemCursor`]: in overlay mode the real cursor is
+//!   kept in the game and hidden, and drawn at its scaled position (#85).
 //! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
 //!   of numbers (#75), to match the training data to the game.
 //!
@@ -26,6 +28,7 @@
 mod capture;
 mod clock;
 mod compare;
+mod cursor;
 mod device;
 mod network;
 mod present;
@@ -37,6 +40,9 @@ mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use cursor::{
+    CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
+};
 pub use device::Gpu;
 pub use network::Network;
 pub use present::Presenter;

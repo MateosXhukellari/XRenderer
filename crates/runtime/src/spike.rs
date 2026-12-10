@@ -6,15 +6,15 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use xrender_gpu::{
-    EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, TargetWindow, WindowCapture,
-    set_dpi_aware,
+    CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, SystemCursor,
+    TargetWindow, WindowCapture, catch_ctrl_c, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--probe] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -28,6 +28,10 @@ pub const USAGE: &str =
   --scale F        with --windowed: output size = captured size x F
                    (default 1.5; the overlay always fills the monitor)
   --no-border      hide the green frame that shows XRender is running
+  --no-cursor      overlay: leave the mouse cursor alone. By default, while
+                   the game has the keyboard, the cursor is kept inside the
+                   game and drawn at its scaled position, so clicks land
+                   where the cursor shows (#85)
   --probe          print how hard the game's edges are, once a second (#75):
                    numbers only, nothing is saved. Compare with
                    `python -m xrender_train.edges`
@@ -43,6 +47,7 @@ pub struct Args {
     pub windowed: bool,
     pub scale: f32,
     pub border: bool,
+    pub cursor: bool,
     pub probe: bool,
     pub debug: bool,
 }
@@ -57,6 +62,7 @@ impl Args {
             windowed: false,
             scale: 1.5,
             border: true,
+            cursor: true,
             probe: false,
             debug: cfg!(debug_assertions),
         };
@@ -82,6 +88,7 @@ impl Args {
                         .ok_or_else(|| format!("--scale: {f:?} is not a number from 1 to 4"))?;
                 }
                 "--no-border" => args.border = false,
+                "--no-cursor" => args.cursor = false,
                 "--probe" => args.probe = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
@@ -197,6 +204,9 @@ fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
 
 pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     set_dpi_aware();
+    // Ctrl+C ends the loop instead of the process, so the cursor is always
+    // given back (#85) and the summary is printed.
+    catch_ctrl_c()?;
     let target = TargetWindow::find(&args.window).ok_or_else(|| {
         format!(
             "no window titled {:?}. Is it open? The title must match exactly.",
@@ -264,6 +274,20 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
     }
     presenter.set_border(args.border);
+    // Overlay: keep the cursor in the game and draw it scaled (#85).
+    let mut cursor_lock = (args.cursor && !args.windowed).then(CursorLock::new);
+    if let Some(lock) = &cursor_lock {
+        if lock.can_hide() {
+            println!(
+                "cursor: kept inside the game and drawn at its scaled position (--no-cursor: off)"
+            );
+        } else {
+            println!(
+                "cursor: kept inside the game; Windows' cursor can't be hidden here (Magnification API unavailable)"
+            );
+        }
+    }
+    let mut cursor_showing = None;
     let mut probe = if args.probe {
         println!(
             "edge probe on: median edge steepness ~1.0 = no anti-aliasing, ~0.7 = supersampled, ~0.5 = blurred (FXAA/TAA)"
@@ -298,7 +322,11 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         let mut pass = Pass::default();
         let open = window.pump();
         pass.pump = pass_start.elapsed();
-        if !(open && target.is_alive() && deadline.is_none_or(|d| Instant::now() < d)) {
+        if !(open
+            && !stop_requested()
+            && target.is_alive()
+            && deadline.is_none_or(|d| Instant::now() < d))
+        {
             break;
         }
         watch.windows(Instant::now(), target);
@@ -307,6 +335,31 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             // A short timeout keeps the window responsive if nothing shows.
             slot = presenter.wait_for_slot(Duration::from_millis(50));
             pass.wait = t.elapsed();
+        }
+        if let Some(lock) = &mut cursor_lock {
+            let focused = TargetWindow::foreground() == Some(target);
+            let game = target
+                .client_on_screen()
+                .filter(|g| focused && g.width > 0 && g.height > 0);
+            lock.hold(game);
+            let cursor = SystemCursor::read();
+            let draw = game
+                .zip(cursor)
+                .and_then(|(g, c)| scaled_position((c.x, c.y), g, (ow, oh)).map(|at| (c, at)));
+            presenter.set_cursor(&gpu, draw);
+            let showing = draw.map(|(c, _)| c.showing);
+            if showing != cursor_showing {
+                cursor_showing = showing;
+                let state = match showing {
+                    Some(true) => "over the game, shown",
+                    Some(false) => "over the game, hidden by the game",
+                    None => "not over the game (or the game is not focused)",
+                };
+                println!(
+                    "[{:>8.3} s] cursor: {state}",
+                    started.elapsed().as_secs_f64()
+                );
+            }
         }
         if slot {
             let t = Instant::now();
@@ -418,6 +471,7 @@ mod tests {
         assert!(!a.windowed);
         assert_eq!(a.scale, 1.5);
         assert!(a.border);
+        assert!(a.cursor);
         assert!(!a.probe);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
@@ -436,6 +490,7 @@ mod tests {
             "--scale",
             "2",
             "--no-border",
+            "--no-cursor",
             "--probe",
             "--no-debug",
         ])
@@ -450,6 +505,7 @@ mod tests {
                 windowed: true,
                 scale: 2.0,
                 border: false,
+                cursor: false,
                 probe: true,
                 debug: false
             }
