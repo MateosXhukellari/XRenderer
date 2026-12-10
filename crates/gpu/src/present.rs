@@ -47,9 +47,10 @@ use windows::core::Interface;
 
 use crate::clock::ticks_to_100ns;
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
+use crate::cursor::CursorDraw;
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
-use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result};
+use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor};
 
 /// The flags the swap chain is created with.
 const FLAGS: i32 = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
@@ -128,6 +129,8 @@ pub struct Presenter {
     /// GPU time of the upscale pass (#15).
     timer: GpuTimer,
     border: bool,
+    /// The mouse cursor drawn over the image in overlay mode (#85).
+    cursor: CursorDraw,
 }
 
 impl Presenter {
@@ -198,6 +201,7 @@ impl Presenter {
             used_network: false,
             timer: GpuTimer::new(&gpu.device)?,
             border: true,
+            cursor: CursorDraw::new(gpu)?,
         })
     }
 
@@ -226,6 +230,12 @@ impl Presenter {
     /// Shows or hides the green running indicator (on by default).
     pub fn set_border(&mut self, on: bool) {
         self.border = on;
+    }
+
+    /// Draws `cursor`'s shape with its hotspot at output pixel `at` on the
+    /// next frames (#85); None draws no cursor.
+    pub fn set_cursor(&mut self, gpu: &Gpu, cursor: Option<(SystemCursor, (i32, i32))>) {
+        self.cursor.set(gpu, cursor);
     }
 
     /// Blocks until the queue has room for a frame, or `timeout` passes.
@@ -259,6 +269,8 @@ impl Presenter {
             }
             _ => false,
         };
+        self.cursor
+            .draw(gpu, &frame.view, input, &self.output, output);
         self.timer.end(&gpu.context);
         if comparing {
             let rect = divider_rect(self.width, self.height);

@@ -407,6 +407,20 @@ whole back buffer as usual; bicubic writes a second output-sized texture
 model's. No shader changes. The "upscale GPU" readout then includes the
 extra bicubic pass and copy. Frames that fall back to bicubic (size
 doesn't fit the model) are shown whole, with no line.
+**Cursor in overlay mode** (`cursor.rs`, `shaders/cursor.hlsl`, #85): the
+overlay shows the game larger than its window (1280x720 drawn as
+1920x1080), so Windows' cursor does not sit on what it clicks. While the
+game has the keyboard, `CursorLock` keeps the real cursor inside the game's
+client area (`ClipCursor`) and hides Windows' cursor (Magnification API);
+each pass reads the real cursor (`SystemCursor`), and the presenter draws
+its shape at the scaled position (`scaled_position`), which is where the
+click lands. The shape is converted from the Windows cursor bitmap only
+when it changes, into buffers allocated once; the shader blends it with the
+bicubic value under it (a compute shader can't read the back buffer). When
+the game hides the cursor (mouse-look), nothing is drawn. Alt+Tab or
+another focused window lets the cursor go. Ctrl+C now ends the loop instead
+of the process (`catch_ctrl_c`), so the cursor is always given back and the
+summary prints. `--no-cursor` turns it off; `--windowed` never does this.
 
 The pieces, all in `crates/gpu`:
 
@@ -594,6 +608,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
 | `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, `train --degrade` gates all four degradations, and the gate rule fails a mean loss over 0.1 dB (exit code 1). |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
+| `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
 

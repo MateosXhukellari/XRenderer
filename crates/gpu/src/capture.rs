@@ -122,6 +122,12 @@ impl TargetWindow {
         unsafe { IsWindowVisible(self.0) }.as_bool()
     }
 
+    /// The client area's position and size on screen, in pixels (#85).
+    /// None if the window is gone.
+    pub fn client_on_screen(&self) -> Option<crate::ScreenRect> {
+        crate::cursor::client_on_screen(self.0)
+    }
+
     /// The client area's size in pixels, or None if the window is gone.
     pub fn client_size(&self) -> Option<(u32, u32)> {
         let mut r = RECT::default();
