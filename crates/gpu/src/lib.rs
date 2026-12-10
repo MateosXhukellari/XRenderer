@@ -14,6 +14,8 @@
 //!   overlay over the game, #12) and its paced swap chain. The presenter
 //!   upscales each frame to the window's size with a compute shader (#13,
 //!   `upscale.rs`; shaders are compiled by `build.rs` with FXC).
+//! - [`CursorLock`] + [`SystemCursor`]: in overlay mode the real cursor is
+//!   kept in the game and hidden, and drawn at its scaled position (#85).
 //! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
 //!   of numbers (#75), to match the training data to the game.
 //!
@@ -23,6 +25,7 @@
 
 mod capture;
 mod clock;
+mod cursor;
 mod device;
 mod network;
 mod present;
@@ -34,6 +37,9 @@ mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use cursor::{
+    CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
+};
 pub use device::Gpu;
 pub use network::Network;
 pub use present::Presenter;
