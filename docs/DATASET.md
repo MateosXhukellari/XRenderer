@@ -161,6 +161,11 @@ For 1.5x, rebuild them with LR area-averaged to 1280x720 (no new download):
 Files are checked against Poly Haven's md5. A run can be restarted, and
 existing scenes are kept.
 
+`--degrade point|bilinear|blur-area` makes LR another way (default `area`;
+`training/xrender_train/degrade.py`), and `settings` records which. To
+train on a mix, keep one dataset and pass `train --degrade point=3,area=1`
+instead: it remakes LR from `hr.png` on the fly.
+
 **This is not game data.** A computed downscale doesn't alias the way a game
 rendering at low resolution does. A model trained on these is a generic
 baseline for testing the loader, gate report and export. It doesn't replace

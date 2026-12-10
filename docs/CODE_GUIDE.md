@@ -76,8 +76,14 @@ real frames (#7, #9).
 
 - `make_lr(hr, scale)` makes the low-res version by averaging each `2x2`
   block of pixels (a **box filter**; for 1.5x, area averaging down to 2/3). This is an assumption: a game rendering
-  at low resolution is usually sharper and more aliased than that. Real
-  paired frames replace it later.
+  at low resolution is usually sharper and more aliased than that.
+- `degrade.py` (#77) has the other ways to make LR from HR: `area` (same as
+  `make_lr`), `point` (one HR pixel per LR pixel: hard, aliased edges, like
+  a game at 720p without anti-aliasing), `bilinear` (no prefilter) and
+  `blur-area` (soft, like temporal anti-aliasing). `parse_mix("point=3,area=1")`
+  reads a weighted mix; `Mixer` draws one degradation per training sample.
+  A model only helps on the degradation it was trained on: the area-trained
+  1.5x pack is 5.7 dB worse than bicubic on point-sampled LR.
 - `random_pair_crop(lr, hr, lr_crop, scale, gen)` cuts the **same region**
   out of both images: a `32x32` LR patch and the matching `64x64` HR patch.
   If the crops weren't aligned, the network would learn to shift the image.
@@ -159,6 +165,14 @@ weights; `--export DIR` writes a model pack.
 `--data ../data/sekiro` trains on **real** captured pairs instead (section
 3.9). Validation then uses whole held-out scenes, and the run ends with the
 gate report from `gate.py` (section 3.10).
+
+`--degrade MIX` (with `--data`, #77) ignores the scenes' `lr.png`: each
+sample's LR is made from its HR crop by a degradation drawn from the mix,
+then rounded to 8 bits like a real frame. Validation scores every
+degradation in the mix, and the run prints one gate report each. On the
+Poly Haven 1.5x scenes (32x3, 6000 steps, lr 5e-4, `--lr-crop 64`):
+`--degrade point` gains +0.77 dB on point-sampled LR, and an even mix of
+all four gains -0.00 (point) to +1.04 dB (blur-area).
 
 It always trains in **fp32** (32-bit floats). GTX 16xx cards have known fp16
 problems in PyTorch training.
@@ -560,6 +574,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_export.py` | Pack offsets, alignment and values round-trip, and the exporter still produces the committed fixture byte for byte. |
 | `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
+| `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, and `train --degrade` prints one gate report per degradation. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
