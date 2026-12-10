@@ -14,13 +14,15 @@ use xrender_pack::Pack;
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--windowed [--scale F]] [--no-border] [--probe] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--probe] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
   --pack DIR       upscale with this model pack (#14) instead of bicubic. It
                    is used when output = captured size x its scale (e.g.
                    1280x720 -> 1920x1080 for a 1.5x pack); otherwise bicubic
+  --compare        with --pack: left half bicubic, right half the model,
+                   split by a white line (#83). Nothing is saved
   --windowed       show the output in a normal window instead of the
                    click-through overlay over the game's monitor
   --scale F        with --windowed: output size = captured size x F
@@ -37,6 +39,7 @@ pub struct Args {
     pub window: String,
     pub seconds: Option<u64>,
     pub pack: Option<String>,
+    pub compare: bool,
     pub windowed: bool,
     pub scale: f32,
     pub border: bool,
@@ -50,6 +53,7 @@ impl Args {
             window: "Sekiro".into(),
             seconds: None,
             pack: None,
+            compare: false,
             windowed: false,
             scale: 1.5,
             border: true,
@@ -67,6 +71,7 @@ impl Args {
                     );
                 }
                 "--pack" => args.pack = Some(it.next().ok_or("--pack needs a directory")?),
+                "--compare" => args.compare = true,
                 "--windowed" => args.windowed = true,
                 "--scale" => {
                     let f = it.next().ok_or("--scale needs a number")?;
@@ -83,6 +88,9 @@ impl Args {
                 "-h" | "--help" => return Err("help".into()),
                 other => return Err(format!("unknown argument {other:?}")),
             }
+        }
+        if args.compare && args.pack.is_none() {
+            return Err("--compare needs --pack (it shows bicubic next to the model)".into());
         }
         Ok(args)
     }
@@ -248,6 +256,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                 ),
             }
             presenter.set_network(Some(net));
+            if args.compare {
+                presenter.set_compare(&gpu, true)?;
+                println!("side by side: LEFT = bicubic, RIGHT = model (white line between)");
+            }
         }
         None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
     }
@@ -402,6 +414,7 @@ mod tests {
         assert_eq!(a.window, "Sekiro");
         assert_eq!(a.seconds, None);
         assert_eq!(a.pack, None);
+        assert!(!a.compare);
         assert!(!a.windowed);
         assert_eq!(a.scale, 1.5);
         assert!(a.border);
@@ -418,6 +431,7 @@ mod tests {
             "5",
             "--pack",
             "packs/m",
+            "--compare",
             "--windowed",
             "--scale",
             "2",
@@ -432,6 +446,7 @@ mod tests {
                 window: "Untitled - Notepad".into(),
                 seconds: Some(5),
                 pack: Some("packs/m".into()),
+                compare: true,
                 windowed: true,
                 scale: 2.0,
                 border: false,
@@ -446,6 +461,7 @@ mod tests {
         assert!(parse(&["--seconds", "x"]).is_err());
         assert!(parse(&["--window"]).is_err());
         assert!(parse(&["--pack"]).is_err());
+        assert!(parse(&["--compare"]).is_err()); // needs --pack
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());
         assert!(parse(&["--scale", "x"]).is_err());

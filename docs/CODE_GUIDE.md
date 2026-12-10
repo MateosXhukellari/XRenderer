@@ -399,6 +399,15 @@ when the GPU has finished it, without waiting. Only the 20 counts reach
 the CPU: no pixels are copied or saved. It prints the median steepness and
 the share of hard steps each second and for the whole run.
 
+**Side-by-side view** (`--pack DIR --compare`, `compare.rs`, #83): the
+left half of the output is bicubic, the right half the model, from the
+same frame, with a 2-pixel white line between them. The model writes the
+whole back buffer as usual; bicubic writes a second output-sized texture
+(made once) and a `CopySubresourceRegion` puts its left half over the
+model's. No shader changes. The "upscale GPU" readout then includes the
+extra bicubic pass and copy. Frames that fall back to bicubic (size
+doesn't fit the model) are shown whole, with no line.
+
 The pieces, all in `crates/gpu`:
 
 - **`Gpu`** (`device.rs`): the D3D11 device (creates GPU resources) and its

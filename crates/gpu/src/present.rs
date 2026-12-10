@@ -22,6 +22,10 @@
 //! **Running indicator** (#49): a thin green frame is painted over the edges
 //! of every presented image, so the player can see at a glance that XRender
 //! is capturing and showing the game. [`Presenter::set_border`] turns it off.
+//!
+//! **Side-by-side view** (#83): with [`Presenter::set_compare`], frames that
+//! go through the network show bicubic on the left half, the model on the
+//! right, and a white line between them (`compare.rs`).
 
 use std::time::Duration;
 
@@ -42,6 +46,7 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::Interface;
 
 use crate::clock::ticks_to_100ns;
+use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
 use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result};
@@ -109,6 +114,11 @@ pub struct Presenter {
     /// at whichever buffer is the current back buffer.
     target: ID3D11RenderTargetView,
     output: ID3D11UnorderedAccessView,
+    /// The back buffer itself, for the side-by-side copy. Like the views,
+    /// it always refers to the current back buffer.
+    back: ID3D11Texture2D,
+    /// Bicubic for the left half when comparing (#83); None = off.
+    split: Option<SplitView>,
     upscaler: Upscaler,
     /// The trained network (#14), if a pack was loaded. Used whenever the
     /// frame size fits it; otherwise frames fall back to `upscaler`.
@@ -163,13 +173,14 @@ impl Presenter {
         // SAFETY: the back buffer is a live texture of our swap chain, made
         // with render-target and unordered-access usage; the out-pointers
         // are live locals of the right types.
-        unsafe {
+        let back: ID3D11Texture2D = unsafe {
             let back: ID3D11Texture2D = swap_chain.GetBuffer(0)?;
             gpu.device
                 .CreateRenderTargetView(&back, None, Some(&mut target))?;
             gpu.device
                 .CreateUnorderedAccessView(&back, None, Some(&mut output))?;
-        }
+            back
+        };
         Ok(Self {
             swap_chain,
             waitable,
@@ -180,6 +191,8 @@ impl Presenter {
             context1: gpu.context.cast()?,
             target: target.expect("CreateRenderTargetView succeeded without a view"),
             output: output.expect("CreateUnorderedAccessView succeeded without a view"),
+            back,
+            split: None,
             upscaler: Upscaler::new(gpu)?,
             network: None,
             used_network: false,
@@ -197,6 +210,17 @@ impl Presenter {
     /// bicubic, because no pack is loaded or the frame size doesn't fit).
     pub fn using_network(&self) -> bool {
         self.used_network
+    }
+
+    /// Side-by-side view on or off (#83): when the network runs, the left
+    /// half shows bicubic instead. Makes one output-sized texture when on.
+    pub fn set_compare(&mut self, gpu: &Gpu, on: bool) -> Result<()> {
+        self.split = if on {
+            Some(SplitView::new(gpu, (self.width, self.height))?)
+        } else {
+            None
+        };
+        Ok(())
     }
 
     /// Shows or hides the green running indicator (on by default).
@@ -226,7 +250,25 @@ impl Presenter {
             self.upscaler
                 .run(gpu, &frame.view, input, &self.output, output);
         }
+        let comparing = match &self.split {
+            Some(split) if self.used_network && split.size() == output => {
+                self.upscaler
+                    .run(gpu, &frame.view, input, split.uav(), output);
+                split.paste_left(gpu, &self.back);
+                true
+            }
+            _ => false,
+        };
         self.timer.end(&gpu.context);
+        if comparing {
+            let rect = divider_rect(self.width, self.height);
+            // SAFETY: `target` views our current back buffer and the rect
+            // lies inside it (divider_rect clamps it).
+            unsafe {
+                self.context1
+                    .ClearView(&self.target, &DIVIDER_COLOR, Some(&[rect]))
+            };
+        }
         if self.border {
             // The buffer is the window's size, so screen pixels = buffer pixels.
             let t = border_thickness(self.width, self.width);

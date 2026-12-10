@@ -14,6 +14,8 @@
 //!   overlay over the game, #12) and its paced swap chain. The presenter
 //!   upscales each frame to the window's size with a compute shader (#13,
 //!   `upscale.rs`; shaders are compiled by `build.rs` with FXC).
+//!   With [`Presenter::set_compare`] the left half is bicubic and the right
+//!   half the model (#83, `compare.rs`).
 //! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
 //!   of numbers (#75), to match the training data to the game.
 //!
@@ -23,6 +25,7 @@
 
 mod capture;
 mod clock;
+mod compare;
 mod device;
 mod network;
 mod present;
