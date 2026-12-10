@@ -104,11 +104,13 @@ def report(scores: list[SceneScore], title: str) -> str:
 
 @dataclass
 class DegradationScore:
-    name: str  # a degrade.py name, or "" for the scenes' own lr.png
+    name: str  # a degrade.py name, "" for the scenes' own lr.png, or "shapes" (render.py, #86)
     scores: list[SceneScore]
 
     @property
     def label(self) -> str:
+        if self.name == "shapes":
+            return "rendered shapes (no-AA LR, #86)"
         return DESCRIPTIONS[self.name] if self.name else "lr.png as stored"
 
     @property
