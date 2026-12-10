@@ -19,8 +19,12 @@ places. Textures are filtered (bilinear with a prefilter when shrinking),
 the way mipmaps keep textures smooth in a game. LR is a render, not
 computed from HR, the same as the game at 720p next to the game at 1080p.
 
-The HR target is the no-AA render at HR size: what the game shows at
-native resolution.
+The HR target is either the no-AA render at HR size (`hr_ssaa=1`: what
+the game shows at native resolution, jaggies included) or a supersampled
+render (`hr_ssaa=4`: each HR pixel the average of 4x4 samples, smooth
+edges). Where a no-AA HR image's stair steps fall can't be predicted from
+the LR image, so that target teaches the model little; the supersampled one
+asks it to upscale and smooth the jaggies, which it can learn.
 """
 
 import argparse
@@ -101,9 +105,10 @@ class _Shape:
 
 
 def render_pair(
-    textures: list[torch.Tensor], lr_size: int, scale: int | float, gen: torch.Generator
+    textures: list[torch.Tensor], lr_size: int, scale: int | float, gen: torch.Generator, hr_ssaa: int = 1
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """One scene rendered at LR and HR size, no anti-aliasing.
+    """One scene rendered at LR size without anti-aliasing, and at HR size
+    with `hr_ssaa` x `hr_ssaa` samples per pixel (1 = no anti-aliasing).
 
     `textures` are (3, H, W) uint8 images. Returns (lr, hr) uint8 of shape
     (3, lr_size, lr_size) and (3, hr_size, hr_size).
@@ -113,8 +118,10 @@ def render_pair(
         raise ValueError(f"lr_size {lr_size} must be a positive multiple of {u} for scale {scale}")
     if not textures:
         raise ValueError("no textures")
+    if hr_ssaa < 1:
+        raise ValueError(f"hr_ssaa {hr_ssaa} must be at least 1")
     hr_size = lr_size // u * s
-    sizes = (lr_size, hr_size)
+    sizes = (lr_size, hr_size * hr_ssaa)
 
     def r() -> float:
         return float(torch.rand(1, generator=gen))
@@ -141,24 +148,26 @@ def render_pair(
         for i, n in enumerate(sizes):
             m = shape.mask(*grids[i])
             imgs[i] = torch.where(m, _fill(tex, n, crop, tint), imgs[i])
+    if hr_ssaa > 1:
+        imgs[1] = F.avg_pool2d(imgs[1].unsqueeze(0), hr_ssaa)[0]
     lr, hr = ((img * 255).round().clamp(0, 255).to(torch.uint8) for img in imgs)
     return lr, hr
 
 
 def render_scenes(
-    textures: list[torch.Tensor], count: int, lr_size: int, scale: int | float, seed: int
+    textures: list[torch.Tensor], count: int, lr_size: int, scale: int | float, seed: int, hr_ssaa: int = 1
 ) -> list[Scene]:
     """`count` rendered pairs as Scenes (game "shapes"), deterministic for `seed`."""
     gen = torch.Generator().manual_seed(seed)
     out = []
     for i in range(count):
-        lr, hr = render_pair(textures, lr_size, scale, gen)
+        lr, hr = render_pair(textures, lr_size, scale, gen, hr_ssaa)
         meta = SceneMeta(
             game="shapes",
             scale=norm_scale(scale),
             lr_size=(lr.shape[-1], lr.shape[-2]),
             hr_size=(hr.shape[-1], hr.shape[-2]),
-            settings="rendered, no anti-aliasing, both sizes (render.py)",
+            settings=f"rendered by render.py: LR no anti-aliasing, HR {hr_ssaa}x{hr_ssaa} samples per pixel",
             note="textures from the training data's hr.png",
         )
         out.append(Scene(f"{i + 1:04d}-shapes", meta, lr, hr))
@@ -174,11 +183,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--count", type=int, default=32)
     p.add_argument("--lr-size", type=int, default=256)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--hr-ssaa", type=int, default=1, help="HR samples per pixel per axis (1 = no AA)")
     p.add_argument("--out", type=Path, help="also write the pairs as scene folders here (to look at)")
     args = p.parse_args(argv)
 
     scenes = load_checked(args.data)
-    scenes_out = render_scenes([s.hr for s in scenes], args.count, args.lr_size, scenes[0].meta.scale, args.seed)
+    scenes_out = render_scenes([s.hr for s in scenes], args.count, args.lr_size, scenes[0].meta.scale, args.seed, args.hr_ssaa)
     total = EdgeStats([0] * BINS)
     for sc in scenes_out:
         total += edge_stats(to_float(sc.lr))
