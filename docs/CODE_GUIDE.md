@@ -239,6 +239,15 @@ how many scenes the model wins). `python -m xrender_train.gate --weights
 runs/m.pt` re-scores a saved model; use the same `--seed` as training so the
 split matches. FSR 1 isn't compared yet.
 
+`--degrade all` (#79) remakes LR from `hr.png` with each degradation in
+`degrade.py` and prints a summary row per degradation, then the per-scene
+tables. **The gate rule:** the model's mean may trail bicubic by at most
+`MAX_LOSS_DB` (0.1 dB) on every degradation, and `gate` exits 1 if not. We
+don't know exactly how each game's frames are degraded, so a model must not
+make any likely kind look worse than bicubic. The area-trained 1.5x pack
+fails it: +1.98 dB on area, -5.73 on point, -2.73 on bilinear.
+`train --degrade` ends with this gate over all four degradations.
+
 ### 3.11 `capture.py`: taking the pairs (Windows, #7)
 
 A session tool: start it once, stay in the game, press F9 for the LR shot
@@ -574,7 +583,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_export.py` | Pack offsets, alignment and values round-trip, and the exporter still produces the committed fixture byte for byte. |
 | `test_budget.py` | Config parsing, the GMAC numbers in DECISIONS 3b, and a CPU smoke run. |
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
-| `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, and `train --degrade` prints one gate report per degradation. |
+| `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, `train --degrade` gates all four degradations, and the gate rule fails a mean loss over 0.1 dB (exit code 1). |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |

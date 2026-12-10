@@ -1,11 +1,18 @@
-"""Gate report for #9: does the model beat bicubic on real frames?
+"""Gate report for #9: does the model beat bicubic?
 
 For each validation scene, upscale the full LR frame with bicubic and with
-the model, and score both against the real HR render (PSNR, higher is
-better). The report is Markdown, ready to paste into docs/DECISIONS.md.
+the model, and score both against HR (PSNR, higher is better). The report is
+Markdown, ready to paste into docs/DECISIONS.md.
+
+With --degrade, LR is remade from hr.png by each named degradation
+(degrade.py), and the report has one row per degradation. The gate rule
+(#79): the model's mean must not be more than MAX_LOSS_DB below bicubic on
+any of them, because we don't know exactly how each game's frames look and a
+model must never make a game look worse than bicubic. The exit code is 1
+when the gate fails.
 
 Usage (from training/), on a state_dict saved by `train --save`:
-    python -m xrender_train.gate --data ../data/sekiro --weights runs/m.pt --channels 16 --depth 3
+    python -m xrender_train.gate --data ../data/polyhaven-1.5x --weights runs/m.pt --channels 32 --degrade all
 
 FSR 1 is not in the table yet. Comparing against it is part of #9's "done
 when" and is still to do.
@@ -19,9 +26,12 @@ from pathlib import Path
 
 import torch
 
+from .degrade import DEGRADATIONS, DESCRIPTIONS
 from .metrics import psnr
 from .model import ResidualUpscaler, bicubic
-from .pairs import Scene, check_alignment, load_scene, scene_dirs, split_scenes, to_float
+from .pairs import Scene, check_alignment, degrade_scenes, load_scene, scene_dirs, split_scenes, to_float
+
+MAX_LOSS_DB = 0.1  # the model may trail bicubic by at most this, on every degradation
 
 
 @dataclass
@@ -70,6 +80,79 @@ def report(scores: list[SceneScore], title: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+@dataclass
+class DegradationScore:
+    name: str  # a degrade.py name, or "" for the scenes' own lr.png
+    scores: list[SceneScore]
+
+    @property
+    def label(self) -> str:
+        return DESCRIPTIONS[self.name] if self.name else "lr.png as stored"
+
+    @property
+    def psnr_bicubic(self) -> float:
+        return sum(s.psnr_bicubic for s in self.scores) / len(self.scores)
+
+    @property
+    def psnr_model(self) -> float:
+        return sum(s.psnr_model for s in self.scores) / len(self.scores)
+
+    @property
+    def gain(self) -> float:
+        return self.psnr_model - self.psnr_bicubic
+
+    @property
+    def passed(self) -> bool:
+        return self.gain >= -MAX_LOSS_DB
+
+
+def parse_names(spec: str) -> list[str]:
+    """`all` -> every degradation; `point,area` -> those; empty -> [""] (lr.png as stored)."""
+    if spec.strip() == "all":
+        return list(DEGRADATIONS)
+    names = [n.strip() for n in spec.split(",") if n.strip()]
+    for n in names:
+        if n not in DEGRADATIONS:
+            raise ValueError(f"unknown degradation {n!r}; known: {', '.join(DEGRADATIONS)}, or all")
+    return names or [""]
+
+
+def score_degradations(
+    model: ResidualUpscaler, scenes: list[Scene], device: torch.device, names: list[str]
+) -> list[DegradationScore]:
+    return [
+        DegradationScore(n, score_scenes(model, degrade_scenes(scenes, n) if n else scenes, device))
+        for n in names
+    ]
+
+
+def gate_passed(results: list[DegradationScore]) -> bool:
+    return all(r.passed for r in results)
+
+
+def gate_report(results: list[DegradationScore], title: str) -> str:
+    """A summary row per degradation with the gate verdict, then each per-scene table."""
+    lines = [
+        f"### {title}",
+        "",
+        "| LR | Bicubic | Model | Gain | Gate |",
+        "|---|---|---|---|---|",
+    ]
+    for r in results:
+        verdict = "pass" if r.passed else "**FAIL**"
+        lines.append(f"| {r.label} | {r.psnr_bicubic:.2f} dB | {r.psnr_model:.2f} dB | {r.gain:+.2f} dB | {verdict} |")
+    ok = gate_passed(results)
+    lines += [
+        "",
+        f"Gate {'PASSED' if ok else 'FAILED'}: the model may trail bicubic by at most "
+        f"{MAX_LOSS_DB} dB on each LR above (mean over {len(results[0].scores)} validation scenes).",
+        "",
+    ]
+    parts = ["\n".join(lines)]
+    parts += [report(r.scores, f"{title}, LR {r.label}") for r in results]
+    return "\n".join(parts)
+
+
 def load_checked(root: Path, max_shift: int = 2, log=print) -> list[Scene]:
     """Load every scene under `root`, skipping (and reporting) misaligned ones."""
     good = []
@@ -94,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--depth", type=int, default=3)
     p.add_argument("--val-fraction", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=0, help="must match the training run, so the split matches")
+    p.add_argument("--degrade", default="", help="all, or names like point,area; empty = lr.png as stored")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = p.parse_args(argv)
 
@@ -101,10 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     _, val = split_scenes(scenes, args.val_fraction, args.seed)
     model = ResidualUpscaler(val[0].meta.scale, args.channels, args.depth)
     model.load_state_dict(torch.load(args.weights, map_location="cpu", weights_only=True))
-    scores = score_scenes(model.to(args.device), val, torch.device(args.device))
+    results = score_degradations(model.to(args.device), val, torch.device(args.device), parse_names(args.degrade))
     print()
-    print(report(scores, f"{args.channels}x{args.depth} on {args.data.name}, {len(val)} validation scenes"))
-    return 0
+    print(gate_report(results, f"{args.channels}x{args.depth} on {args.data.name}, {len(val)} validation scenes"))
+    return 0 if gate_passed(results) else 1
 
 
 if __name__ == "__main__":
