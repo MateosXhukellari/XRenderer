@@ -9,8 +9,9 @@ Usage (from training/):
 
 With --data, scenes are split into train and validation by whole scene, and a
 gate report (per-scene PSNR vs bicubic) is printed at the end. With --degrade,
-validation scores every degradation in the mix, one gate report each; the
-PSNR logged during training is their unweighted mean.
+the PSNR logged during training is the unweighted mean over the degradations
+in the mix, and the final gate report scores all of degrade.py's
+degradations, not only the trained ones (gate.py has the rule).
 
 Always trains in fp32: GTX 16xx cards have known fp16 problems in PyTorch.
 """
@@ -26,9 +27,9 @@ import torch
 import torch.nn.functional as F
 
 from .data import SyntheticPairs
-from .gate import load_checked, report, score_scenes
+from .gate import gate_passed, gate_report, load_checked, score_degradations, score_scenes
 from .metrics import psnr
-from .degrade import DESCRIPTIONS, Mixer, format_mix, parse_mix
+from .degrade import DEGRADATIONS, Mixer, format_mix, parse_mix
 from .pairs import RealPairs, degrade_scenes, split_scenes
 from .model import ResidualUpscaler, bicubic, norm_scale
 
@@ -60,6 +61,7 @@ class TrainResult:
     psnr_model: float
     seconds: float
     report: str = ""  # gate report (Markdown), real data only
+    gate_passed: bool | None = None  # real data only
 
 
 def pick_device(name: str) -> torch.device:
@@ -133,14 +135,14 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
 
     pb, pm = validate(model)
     seconds = time.perf_counter() - t0
-    gate = ""
+    gate, passed = "", None
     if cfg.data:
         title = f"{cfg.channels}x{cfg.depth}, {cfg.steps} steps, {len(val_scenes)} validation scenes"
-        gate = "\n".join(
-            report(score_scenes(model, v, device), title + (f", LR {DESCRIPTIONS[n]}" if n else ""))
-            for n, v in val_sets.items()
-        )
-    return TrainResult(model.cpu(), pb, pm, seconds, gate)
+        if mix:
+            title += f", trained on {format_mix(mix)}"
+        results = score_degradations(model, val_scenes, device, list(DEGRADATIONS) if mix else [""])
+        gate, passed = gate_report(results, title), gate_passed(results)
+    return TrainResult(model.cpu(), pb, pm, seconds, gate, passed)
 
 
 def main(argv: list[str] | None = None) -> int:

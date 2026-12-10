@@ -4,7 +4,8 @@ import torch
 from xrender_train import textures
 from xrender_train.data import make_lr
 from xrender_train.degrade import DEGRADATIONS, Mixer, degrade, format_mix, parse_mix
-from xrender_train.gate import load_checked
+from xrender_train import gate
+from xrender_train.gate import DegradationScore, SceneScore, gate_passed, gate_report, load_checked, parse_names
 from xrender_train.pairs import RealPairs, SceneMeta, degrade_scenes, load_scene, to_float, write_scene
 from xrender_train.synthetic import synthetic_image
 from xrender_train.train import TrainConfig, train
@@ -112,8 +113,10 @@ def test_train_with_a_mix_reports_each_degradation(tmp_path):
     cfg = TrainConfig(data=str(tmp_path), channels=8, steps=10, batch=4, lr_crop=8, device="cpu",
                       log_every=1000, degrade="point=3,area")
     r = train(cfg, log=lambda *_: None)
-    assert r.report.count("| **mean** |") == 2
-    assert "LR point-sampled" in r.report and "LR area downscale" in r.report
+    # the gate scores all four degradations, not only the two trained on
+    assert r.report.count("| **mean** |") == 4
+    assert "LR point-sampled" in r.report and "LR 3x3 binomial blur" in r.report
+    assert "trained on point=3,area" in r.report and r.gate_passed is not None
 
 
 def test_train_degrade_needs_data():
@@ -128,3 +131,35 @@ def test_textures_degrade_point(tmp_path):
     s = load_checked(tmp_path / "p", log=lambda _: None)[0]
     assert "point-sampled" in s.meta.settings and "1280x720" in s.meta.settings
     assert torch.equal(s.lr, (degrade(to_float(s.hr), 1.5, "point") * 255).round().to(torch.uint8))
+
+
+def test_parse_names():
+    assert parse_names("all") == list(DEGRADATIONS)
+    assert parse_names(" point, area ") == ["point", "area"]
+    assert parse_names("") == [""]
+    with pytest.raises(ValueError, match="unknown degradation"):
+        parse_names("lanczos")
+
+
+def test_gate_rule_allows_at_most_a_tenth_of_a_db_loss():
+    ok = DegradationScore("area", [SceneScore("a", 30.0, 30.95), SceneScore("b", 30.0, 30.95)])
+    edge = DegradationScore("bilinear", [SceneScore("a", 30.0, 29.95)])
+    bad = DegradationScore("point", [SceneScore("a", 30.0, 30.5), SceneScore("b", 30.0, 29.0)])
+    assert ok.passed and edge.passed and not bad.passed  # bad: mean -0.25 dB
+    assert gate_passed([ok, edge]) and not gate_passed([ok, bad])
+    text = gate_report([ok, bad], "t")
+    assert "| point-sampled (no anti-aliasing) | 30.00 dB | 29.75 dB | -0.25 dB | **FAIL** |" in text
+    assert "Gate FAILED" in text and text.count("| **mean** |") == 2
+
+
+def test_gate_cli_exit_code(tmp_path):
+    write_15(tmp_path / "data", 4)
+    cfg = TrainConfig(data=str(tmp_path / "data"), channels=8, steps=5, batch=4, lr_crop=8, device="cpu", log_every=1000)
+    r = train(cfg, log=lambda *_: None)
+    torch.save(r.model.state_dict(), tmp_path / "m.pt")
+    args = ["--data", str(tmp_path / "data"), "--weights", str(tmp_path / "m.pt"), "--channels", "8", "--device", "cpu"]
+    code = gate.main(args + ["--degrade", "all"])
+    assert code in (0, 1)
+    results = gate.score_degradations(r.model, gate.split_scenes(load_checked(tmp_path / "data", log=lambda _: None), 0.2, 0)[1],
+                                      torch.device("cpu"), list(DEGRADATIONS))
+    assert code == (0 if gate_passed(results) else 1)

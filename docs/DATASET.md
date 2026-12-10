@@ -177,6 +177,7 @@ real captures (#9, #55).
 cd training
 python -m xrender_train.train --data ../data/sekiro --save runs/m.pt
 python -m xrender_train.gate  --data ../data/sekiro --weights runs/m.pt   # re-score later
+python -m xrender_train.gate  --data ../data/polyhaven-1.5x --weights runs/m.pt --channels 32 --degrade all   # gate rule (#79)
 ```
 
 Both print a Markdown table of per-scene PSNR (bicubic vs model) on the
