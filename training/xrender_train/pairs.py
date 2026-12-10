@@ -29,6 +29,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .data import make_lr, random_pair_crop
+from .degrade import Mixer, degrade
 from .model import norm_scale
 
 SCENE_VERSION = 1
@@ -188,9 +189,13 @@ def check_alignment(lr: torch.Tensor, hr: torch.Tensor, scale: int | float, max_
 
 
 class RealPairs:
-    """Real scenes to crop training batches from. Same `batch` API as SyntheticPairs."""
+    """Real scenes to crop training batches from. Same `batch` API as SyntheticPairs.
 
-    def __init__(self, scenes: list[Scene], seed: int) -> None:
+    With a `mixer`, each sample's LR is made from its HR crop by a degradation
+    the mixer draws (degrade.py), and the scenes' lr.png is not used.
+    """
+
+    def __init__(self, scenes: list[Scene], seed: int, mixer: Mixer | None = None) -> None:
         if not scenes:
             raise ValueError("no scenes")
         scales = {s.meta.scale for s in scenes}
@@ -198,6 +203,7 @@ class RealPairs:
             raise ValueError(f"scenes mix scales {sorted(scales)}")
         self.scale = norm_scale(scales.pop())
         self.scenes = scenes
+        self.mixer = mixer
         self._gen = torch.Generator().manual_seed(seed)
 
     def __len__(self) -> int:
@@ -210,9 +216,22 @@ class RealPairs:
             random_pair_crop(self.scenes[i].lr, self.scenes[i].hr, lr_crop, self.scale, self._gen)
             for i in idx.tolist()
         ]
-        lr = to_float(torch.stack([p[0] for p in pairs]))
         hr = to_float(torch.stack([p[1] for p in pairs]))
+        if self.mixer is None:
+            lr = to_float(torch.stack([p[0] for p in pairs]))
+        else:
+            lr = torch.stack([degrade(h, self.scale, self.mixer.pick()) for h in hr])
+            lr = (lr * 255.0).round() / 255.0  # 8 bits, like lr.png and the game's frame
         return lr, hr
+
+
+def degrade_scenes(scenes: list[Scene], name: str) -> list[Scene]:
+    """The same scenes with lr.png replaced by `name` applied to hr.png (for scoring)."""
+    out = []
+    for s in scenes:
+        lr = degrade(to_float(s.hr), s.meta.scale, name)
+        out.append(Scene(s.name, s.meta, (lr * 255.0).round().clamp(0, 255).to(torch.uint8), s.hr))
+    return out
 
 
 def split_scenes(scenes: list[Scene], val_fraction: float, seed: int) -> tuple[list[Scene], list[Scene]]:

@@ -3,10 +3,14 @@
 Usage (from training/):
     python -m xrender_train.train                   # synthetic data, CUDA if available
     python -m xrender_train.train --steps 300 --device cpu
-    python -m xrender_train.train --data ../data/sekiro --save runs/m.pt   # real pairs (#9)
+    python -m xrender_train.train --data ../data/polyhaven --save runs/m.pt   # scenes on disk
+    # LR made from hr.png on the fly, drawn per sample from a weighted mix (#77):
+    python -m xrender_train.train --data ../data/polyhaven-1.5x --channels 32 --degrade point=3,area=1
 
 With --data, scenes are split into train and validation by whole scene, and a
-gate report (per-scene PSNR vs bicubic) is printed at the end.
+gate report (per-scene PSNR vs bicubic) is printed at the end. With --degrade,
+validation scores every degradation in the mix, one gate report each; the
+PSNR logged during training is their unweighted mean.
 
 Always trains in fp32: GTX 16xx cards have known fp16 problems in PyTorch.
 """
@@ -24,7 +28,8 @@ import torch.nn.functional as F
 from .data import SyntheticPairs
 from .gate import load_checked, report, score_scenes
 from .metrics import psnr
-from .pairs import RealPairs, split_scenes
+from .degrade import DESCRIPTIONS, Mixer, format_mix, parse_mix
+from .pairs import RealPairs, degrade_scenes, split_scenes
 from .model import ResidualUpscaler, bicubic, norm_scale
 
 
@@ -45,6 +50,7 @@ class TrainConfig:
     log_every: int = 200
     data: str = ""  # folder of real scene folders; empty = synthetic data
     val_fraction: float = 0.2  # share of real scenes held out for validation
+    degrade: str = ""  # with data: LR from hr.png, e.g. "point=3,area=1"; empty = the scenes' lr.png
 
 
 @dataclass
@@ -79,14 +85,22 @@ def evaluate(model: ResidualUpscaler, val: SyntheticPairs, device: torch.device)
 def train(cfg: TrainConfig, log=print) -> TrainResult:
     torch.manual_seed(cfg.seed)
     device = pick_device(cfg.device)
+    if cfg.degrade and not cfg.data:
+        raise ValueError("--degrade needs --data (synthetic data is always area-downscaled)")
     if cfg.data:
         train_scenes, val_scenes = split_scenes(load_checked(Path(cfg.data), log=log), cfg.val_fraction, cfg.seed)
-        train_set = RealPairs(train_scenes, seed=cfg.seed)
+        mix = parse_mix(cfg.degrade) if cfg.degrade else []
+        train_set = RealPairs(train_scenes, seed=cfg.seed, mixer=Mixer(mix, cfg.seed) if mix else None)
         scale = train_set.scale
         log(f"real data: {len(train_scenes)} train scenes, {len(val_scenes)} validation scenes, scale {scale}")
+        if mix:
+            log(f"LR made from hr.png, mix {format_mix(mix)}")
+            val_sets = {n: degrade_scenes(val_scenes, n) for n, _ in mix}
+        else:
+            val_sets = {"": val_scenes}
 
         def validate(m: ResidualUpscaler) -> tuple[float, float]:
-            scores = score_scenes(m, val_scenes, device)
+            scores = [x for v in val_sets.values() for x in score_scenes(m, v, device)]
             n = len(scores)
             return sum(x.psnr_bicubic for x in scores) / n, sum(x.psnr_model for x in scores) / n
     else:
@@ -122,7 +136,10 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
     gate = ""
     if cfg.data:
         title = f"{cfg.channels}x{cfg.depth}, {cfg.steps} steps, {len(val_scenes)} validation scenes"
-        gate = report(score_scenes(model, val_scenes, device), title)
+        gate = "\n".join(
+            report(score_scenes(model, v, device), title + (f", LR {DESCRIPTIONS[n]}" if n else ""))
+            for n, v in val_sets.items()
+        )
     return TrainResult(model.cpu(), pb, pm, seconds, gate)
 
 
