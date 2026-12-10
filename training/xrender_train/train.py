@@ -61,6 +61,7 @@ class TrainConfig:
     shapes: float = 0.0  # with data: share of each batch from rendered no-AA shape pairs (#86)
     shapes_count: int = 128  # rendered pairs for training (validation gets a quarter)
     shapes_size: int = 256  # LR size of each rendered pair
+    shapes_ssaa: int = 1  # HR samples per pixel per axis: 1 = no-AA HR, 4 = supersampled (smooth) HR
 
 
 @dataclass
@@ -116,9 +117,9 @@ def train(cfg: TrainConfig, log=print) -> TrainResult:
             val_sets = {"": val_scenes}
         if cfg.shapes:
             # Textures split like the scenes, so validation shapes show unseen textures.
-            train_shapes = render_scenes([s.hr for s in train_scenes], cfg.shapes_count, cfg.shapes_size, scale, cfg.seed)
+            train_shapes = render_scenes([s.hr for s in train_scenes], cfg.shapes_count, cfg.shapes_size, scale, cfg.seed, cfg.shapes_ssaa)
             val_shapes = render_scenes(
-                [s.hr for s in val_scenes], max(1, cfg.shapes_count // 4), cfg.shapes_size, scale, cfg.seed + 10_000
+                [s.hr for s in val_scenes], max(1, cfg.shapes_count // 4), cfg.shapes_size, scale, cfg.seed + 10_000, cfg.shapes_ssaa
             )
             shape_set = RealPairs(train_shapes, seed=cfg.seed + 1)
             val_sets["shapes"] = val_shapes

@@ -83,3 +83,14 @@ def test_train_with_shapes_reports_a_shapes_section(tmp_path):
 def test_train_shapes_checks(cfg):
     with pytest.raises(ValueError, match="--shapes"):
         train(cfg, log=lambda *_: None)
+
+
+def test_supersampled_hr_has_soft_edges_and_same_lr():
+    flat = [torch.full((3, 60, 80), v, dtype=torch.uint8) for v in (20, 230)]
+    a = render_pair(flat, 32, 1.5, torch.Generator().manual_seed(2), hr_ssaa=1)
+    b = render_pair(flat, 32, 1.5, torch.Generator().manual_seed(2), hr_ssaa=4)
+    assert torch.equal(a[0], b[0])  # LR is the same no-AA render
+    assert b[1].shape == a[1].shape
+    hard = edge_stats(to_float(a[1])).median()
+    soft = edge_stats(to_float(b[1])).median()
+    assert soft < hard

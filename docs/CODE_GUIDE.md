@@ -319,6 +319,22 @@ validation scenes, 1.5x:
 | bilinear | 35.03 dB | 34.52 dB | 32.30 dB | 34.99 dB |
 | blur-area | 32.40 dB | 32.14 dB | 33.58 dB | 33.58 dB |
 
+### 3.14 `render.py`: rendered pairs with hard edges (#86)
+
+Sekiro without anti-aliasing measures 0.78 / 31% hard steps (#75); photo
+textures stay near 0.66-0.70 / under 20% however they are downscaled.
+`render.py` draws one random 2D scene (rectangles, discs, triangles, thin
+lines, fences) filled with the training scenes' textures, **twice**: at LR
+size with one sample per pixel (no AA: hard 1-pixel steps, thin lines break
+up) and at HR size, either the same way (`--shapes-ssaa 1`) or with 4x4
+samples per pixel (`--shapes-ssaa 4`, smooth edges). Textures are
+prefiltered when shrunk, like mipmaps. LR is a render, not a downscale of
+HR, like a game at two resolutions. `train --shapes SHARE` takes that share
+of each batch from rendered pairs (textures from train scenes only) and
+adds a "rendered shapes" row to the gate (textures from validation scenes).
+`python -m xrender_train.render --data DIR [--out DIR]` prints the rendered
+LR's edge numbers (0.96 / 65%) and can write pairs to look at.
+
 ## 4. Model packs in Rust (`crates/pack`)
 
 ### 4.1 `xrender_pack::Pack`
@@ -622,6 +638,9 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_pairs.py` | Scene folders round-trip, `scene.json` is strict, a moved camera is detected and skipped, the split is by scene, and a short training run on real-format data prints a gate report. |
 | `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, `train --degrade` gates all four degradations, and the gate rule fails a mean loss over 0.1 dB (exit code 1). |
 | `test_fsr.py` | The fast reciprocals are close and finite at 0, flat images stay flat, EASU doesn't ring and follows ramps and diagonal edges, RCAS sharpens only where it can't clip, and reports get an FSR 1 column. |
+
+| `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, and `train --degrade` prints one gate report per degradation. |
+| `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
