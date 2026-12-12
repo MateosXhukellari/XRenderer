@@ -14,9 +14,35 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
 };
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::Interface;
 
 use crate::Result;
+
+/// This process's private memory (RAM it allocated for itself, "private
+/// bytes" in Task Manager's terms), in bytes, for the soak test (#20).
+/// None if Windows can't say.
+pub fn process_memory() -> Option<u64> {
+    let mut c = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pseudo-handle of our own process needs no closing; `c`
+    // is a writable PROCESS_MEMORY_COUNTERS_EX whose size is passed, and the
+    // call accepts the extended struct through the base pointer type.
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(),
+            c.cb,
+        )
+    }
+    .ok()?;
+    Some(c.PrivateUsage as u64)
+}
 
 pub struct Gpu {
     pub(crate) device: ID3D11Device,

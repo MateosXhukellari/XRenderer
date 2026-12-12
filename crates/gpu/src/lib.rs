@@ -47,7 +47,7 @@ pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
 pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };
-pub use device::Gpu;
+pub use device::{Gpu, process_memory};
 pub use framegen::refresh_period;
 pub use network::Network;
 pub use present::Presenter;
