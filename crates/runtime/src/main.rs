@@ -15,6 +15,8 @@
 // Plain logic, no Windows calls: built and tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pacing;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod soak;
 #[cfg(windows)]
 mod spike;
 #[cfg(windows)]
@@ -29,9 +31,14 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(e) = spike::run(&args) {
-        eprintln!("xrender-runtime: {e}");
-        std::process::exit(1);
+    match spike::run(&args) {
+        Ok(true) => {}
+        // --soak and memory grew (#20).
+        Ok(false) => std::process::exit(3),
+        Err(e) => {
+            eprintln!("xrender-runtime: {e}");
+            std::process::exit(1);
+        }
     }
 }
 

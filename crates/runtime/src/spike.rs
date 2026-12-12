@@ -7,16 +7,17 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, SystemCursor,
-    TargetWindow, WindowCapture, catch_ctrl_c, refresh_period, scaled_position, set_dpi_aware,
-    stop_requested,
+    TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period, scaled_position,
+    set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
 use crate::pacing::{Cadence, should_generate};
+use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -42,6 +43,10 @@ pub const USAGE: &str =
                    60 Hz), show a frame between every two game frames.
                    Step 1: a plain 50/50 mix (ghosts on motion) to test
                    the timing; costs one refresh of added latency
+  --soak           memory soak test (#20): exit with code 3 if RAM or VRAM
+                   grew from the second minute to the last one. The
+                   check is printed after any run of 3 minutes or more;
+                   meant for runs of an hour
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -57,6 +62,7 @@ pub struct Args {
     pub cursor: bool,
     pub probe: bool,
     pub framegen: bool,
+    pub soak: bool,
     pub debug: bool,
 }
 
@@ -73,6 +79,7 @@ impl Args {
             cursor: true,
             probe: false,
             framegen: false,
+            soak: false,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -100,6 +107,7 @@ impl Args {
                 "--no-cursor" => args.cursor = false,
                 "--probe" => args.probe = true,
                 "--framegen" => args.framegen = true,
+                "--soak" => args.soak = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -161,6 +169,18 @@ impl std::fmt::Display for Vram {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             Some((used, budget)) => write!(f, "{} / {} MB", used >> 20, budget >> 20),
+            None => f.write_str("n/a"),
+        }
+    }
+}
+
+/// "N MB" for a byte count, or "n/a".
+struct Mb(Option<u64>);
+
+impl std::fmt::Display for Mb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(b) => write!(f, "{:.1} MB", b as f64 / f64::from(1u32 << 20)),
             None => f.write_str("n/a"),
         }
     }
@@ -234,7 +254,9 @@ fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
     (s(size.0), s(size.1))
 }
 
-pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
+/// Runs until the window closes, Ctrl+C or `--seconds`. Returns false when
+/// `--soak` was given and memory grew (#20).
+pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     set_dpi_aware();
     // Ctrl+C ends the loop instead of the process, so the cursor is always
     // given back (#85) and the summary is printed.
@@ -321,6 +343,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
     }
     let mut cadence = Cadence::new();
+    let mut soak = Soak::new();
     let mut generating = false;
     // Overlay: keep the cursor in the game and draw it scaled (#85).
     let mut cursor_lock = (args.cursor && !args.windowed).then(CursorLock::new);
@@ -500,14 +523,18 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             if let Some(p) = &mut probe {
                 p.flush(&gpu);
             }
+            let ram = process_memory();
+            let vram = gpu.vram();
+            soak.second(ram.unwrap_or(0), vram.map_or(0, |v| v.0));
             println!(
-                "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}{}",
+                "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {} | RAM: {}{}",
                 now.duration_since(started).as_secs_f64(),
                 stats.presented,
                 stats.upscale_gpu,
                 stats.present_cpu,
                 stats.added,
-                Vram(gpu.vram()),
+                Vram(vram),
+                Mb(ram),
                 FrameGen(args.framegen.then_some(stats)),
             );
             total.merge(stats);
@@ -538,7 +565,36 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     if probe.is_some() {
         println!("edges over the run: {}", Edges(probe_total));
     }
-    Ok(())
+    let verdict = soak.verdict();
+    match &verdict {
+        Verdict::TooShort => {
+            if args.soak {
+                println!(
+                    "soak: too short for a verdict (needs {} s; meant for an hour)",
+                    Soak::MIN_SECONDS
+                );
+            }
+        }
+        Verdict::Done {
+            ram,
+            vram,
+            ram_flat,
+            vram_flat,
+        } => {
+            let word = |flat: bool| if flat { "flat" } else { "GREW" };
+            println!(
+                "soak: RAM {} -> {} ({}), VRAM {} -> {} ({}); minute 2 vs last minute, medians; RAM peak {}",
+                Mb(Some(ram.0)),
+                Mb(Some(ram.1)),
+                word(*ram_flat),
+                Mb(Some(vram.0)),
+                Mb(Some(vram.1)),
+                word(*vram_flat),
+                Mb(Some(soak.peak_ram())),
+            );
+        }
+    }
+    Ok(!(args.soak && matches!(verdict, Verdict::Done { .. }) && !verdict.flat()))
 }
 
 #[cfg(test)]
@@ -562,6 +618,7 @@ mod tests {
         assert!(a.cursor);
         assert!(!a.probe);
         assert!(!a.framegen);
+        assert!(!a.soak);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -582,6 +639,7 @@ mod tests {
             "--no-cursor",
             "--probe",
             "--framegen",
+            "--soak",
             "--no-debug",
         ])
         .unwrap();
@@ -598,6 +656,7 @@ mod tests {
                 cursor: false,
                 probe: true,
                 framegen: true,
+                soak: true,
                 debug: false
             }
         );
