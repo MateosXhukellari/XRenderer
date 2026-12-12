@@ -582,6 +582,18 @@ The pieces, all in `crates/gpu`:
   line adds game fps and the share of generated frames. Tests: the mix and
   copy on WARP, and the cadence/decision logic (plain Rust).
 
+- **Memory soak check** (`runtime/src/soak.rs`, `gpu::process_memory`,
+  #20): once a second the runtime reads its private RAM
+  (`GetProcessMemoryInfo`, "private bytes") and its VRAM use; the stats
+  line shows both. The first minute is skipped (buffers, shaders and the
+  driver settle there); the median of minute 2 is the baseline and the
+  median of the last minute is compared with it. Growth over
+  `max(4 MB, 2%)` fails, since a 100-byte-per-frame leak adds about 20 MB an
+  hour at 60 fps. Medians, so one busy second doesn't decide it. The run
+  ends with a `soak:` line; `--soak` makes the runtime exit with code 3 on
+  growth. Fixed-size arrays, so the check itself allocates nothing per
+  frame. Runs shorter than 3 minutes get no verdict.
+
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
@@ -676,6 +688,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
+| `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |
