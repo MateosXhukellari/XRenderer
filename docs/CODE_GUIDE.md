@@ -335,6 +335,26 @@ adds a "rendered shapes" row to the gate (textures from validation scenes).
 `python -m xrender_train.render --data DIR [--out DIR]` prints the rendered
 LR's edge numbers (0.96 / 65%) and can write pairs to look at.
 
+### 3.15 `framegen.py`: which in-between frame to port (#61 step 2)
+
+`python -m xrender_train.framegen --data ../data/polyhaven` builds
+sequences with a **known** middle frame: one still image (a photo, or a
+rendered no-AA shapes scene), moved by a known motion to t = 0, 0.5, 1
+(pans slow/medium/fast, rotation, zoom, an object crossing a moving
+background, a pan under a fixed HUD). Each method sees frames 0 and 1 and
+guesses the middle; PSNR against the truth, plus SAD evaluations per 1080p
+frame as a cost guide. Methods: `repeat`, `blend` (step 1), and
+**symmetric block matching**: per 8x8 block of the middle frame, the
+half-motion v where frame 0 at p - v and frame 1 at p + v agree best (SAD),
+then the middle = their mix (no holes). Variants search a 1/4-size luma copy
+(`block`), refine on 1/2 and full size plus a quarter-pixel step
+(`block_full`), or start coarser (`pyr8_full`, `pyr16_full`). A 3x3 vector
+median and a small relative penalty per pixel of motion keep repeating
+textures from matching one tile away. First numbers (1024 px, 2 photos +
+2 shapes): moving mean repeat 22.6, blend 24.4, `block_full` 34.5 dB; fast
+pans (120 px) are out of every method's reach so far, and coarse 1/8-1/16
+copies of fine detail are too flat to match.
+
 ## 4. Model packs in Rust (`crates/pack`)
 
 ### 4.1 `xrender_pack::Pack`
@@ -655,6 +675,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 
 | `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, and `train --degrade` prints one gate report per degradation. |
 | `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
+| `test_framegen.py` | Sequences: static frames are equal, a pan's middle frame is frame 0 moved halfway, rotation keeps the centre; every method is exact on static frames; `block_full` recovers a pan's motion (to 0.3 px) and beats the 50/50 mix by 10 dB; the vector median removes a lone outlier; sizes are checked; the CLI prints the table and writes previews. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
