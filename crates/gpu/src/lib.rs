@@ -20,6 +20,9 @@
 //!   kept in the game and hidden, and drawn at its scaled position (#85).
 //! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
 //!   of numbers (#75), to match the training data to the game.
+//! - Frame generation (#61, `framegen.rs`): [`Presenter::set_framegen`]
+//!   keeps the last two upscaled frames and shows a frame between them;
+//!   [`refresh_period`] says how long one monitor refresh is.
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
@@ -30,6 +33,7 @@ mod clock;
 mod compare;
 mod cursor;
 mod device;
+mod framegen;
 mod network;
 mod present;
 mod probe;
@@ -44,6 +48,7 @@ pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };
 pub use device::Gpu;
+pub use framegen::refresh_period;
 pub use network::Network;
 pub use present::Presenter;
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
