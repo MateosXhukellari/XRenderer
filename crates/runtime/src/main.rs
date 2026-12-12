@@ -12,6 +12,9 @@
 //! `[target.'cfg(windows)'.dependencies]`.
 #![forbid(unsafe_code)]
 
+// Plain logic, no Windows calls: built and tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pacing;
 #[cfg(windows)]
 mod spike;
 #[cfg(windows)]

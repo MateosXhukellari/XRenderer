@@ -7,14 +7,16 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, SystemCursor,
-    TargetWindow, WindowCapture, catch_ctrl_c, scaled_position, set_dpi_aware, stop_requested,
+    TargetWindow, WindowCapture, catch_ctrl_c, refresh_period, scaled_position, set_dpi_aware,
+    stop_requested,
 };
 use xrender_pack::Pack;
 
+use crate::pacing::{Cadence, should_generate};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -35,6 +37,11 @@ pub const USAGE: &str =
   --probe          print how hard the game's edges are, once a second (#75):
                    numbers only, nothing is saved. Compare with
                    `python -m xrender_train.edges`
+  --framegen       frame generation (#61): when the game runs well below
+                   the monitor's refresh rate (e.g. capped at 30 fps on
+                   60 Hz), show a frame between every two game frames.
+                   Step 1: a plain 50/50 mix (ghosts on motion) to test
+                   the timing; costs one refresh of added latency
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -49,6 +56,7 @@ pub struct Args {
     pub border: bool,
     pub cursor: bool,
     pub probe: bool,
+    pub framegen: bool,
     pub debug: bool,
 }
 
@@ -64,6 +72,7 @@ impl Args {
             border: true,
             cursor: true,
             probe: false,
+            framegen: false,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -90,6 +99,7 @@ impl Args {
                 "--no-border" => args.border = false,
                 "--no-cursor" => args.cursor = false,
                 "--probe" => args.probe = true,
+                "--framegen" => args.framegen = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -177,6 +187,10 @@ impl std::fmt::Display for Edges {
 #[derive(Clone, Copy, Default)]
 struct Stats {
     presented: u32,
+    /// New game frames received (= presented without frame generation).
+    game: u32,
+    /// Presents that were generated frames (#61).
+    generated: u32,
     /// CPU time of upscale + Present. Both only queue GPU work, so this is
     /// not GPU cost; `upscale_gpu` is.
     present_cpu: Timing,
@@ -190,9 +204,27 @@ struct Stats {
 impl Stats {
     fn merge(&mut self, other: Stats) {
         self.presented += other.presented;
+        self.game += other.game;
+        self.generated += other.generated;
         self.present_cpu.merge(other.present_cpu);
         self.upscale_gpu.merge(other.upscale_gpu);
         self.added.merge(other.added);
+    }
+}
+
+/// " | game N fps, generated M%" for the stats line with --framegen, or
+/// nothing without it.
+struct FrameGen(Option<Stats>);
+
+impl std::fmt::Display for FrameGen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(s) = self.0 else { return Ok(()) };
+        let share = if s.presented == 0 {
+            0.0
+        } else {
+            100.0 * f64::from(s.generated) / f64::from(s.presented)
+        };
+        write!(f, " | game {} fps, generated {share:.0}%", s.game)
     }
 }
 
@@ -274,6 +306,22 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
     }
     presenter.set_border(args.border);
+    // Frame generation (#61): generate only while the game is well below
+    // the monitor's refresh rate.
+    let refresh = refresh_period();
+    if args.framegen {
+        presenter.set_framegen(&gpu, true)?;
+        match refresh {
+            Some(r) => println!(
+                "frame generation: on when the game runs at {:.0} fps or less ({:.1} Hz monitor); step 1 = 50/50 mix",
+                1.0 / (1.5 * r.as_secs_f64()),
+                1.0 / r.as_secs_f64()
+            ),
+            None => println!("frame generation: monitor refresh rate unknown, so it stays off"),
+        }
+    }
+    let mut cadence = Cadence::new();
+    let mut generating = false;
     // Overlay: keep the cursor in the game and draw it scaled (#85).
     let mut cursor_lock = (args.cursor && !args.windowed).then(CursorLock::new);
     if let Some(lock) = &cursor_lock {
@@ -361,7 +409,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                 );
             }
         }
-        if slot {
+        if slot && presenter.holding() {
+            // The real frame behind last refresh's generated one (#61).
+            let t = Instant::now();
+            if let Some(frame) = capture.frame() {
+                presenter.present_held(&gpu, frame)?;
+                stats.presented += 1;
+            }
+            pass.present = t.elapsed();
+            stats.present_cpu.add(pass.present);
+            slot = false;
+        } else if slot {
             let t = Instant::now();
             let latest = capture.latest_frame()?;
             pass.capture = t.elapsed();
@@ -371,10 +429,32 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                     if (frame.width, frame.height) != size {
                         size = (frame.width, frame.height);
                         println!("resized: {}x{}", size.0, size.1);
+                        presenter.forget_previous();
+                    }
+                    let continuous = frame.captured().is_some_and(|c| cadence.push(c));
+                    let generate = args.framegen
+                        && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
+                    if generate != generating {
+                        generating = generate;
+                        let fps = cadence.fps().unwrap_or(0.0);
+                        println!(
+                            "[{:>8.3} s] frame generation: {} (game ~{fps:.0} fps)",
+                            started.elapsed().as_secs_f64(),
+                            if generate { "generating" } else { "paused" }
+                        );
+                    }
+                    if !continuous {
+                        presenter.forget_previous();
                     }
                     let t = Instant::now();
                     let was = presenter.using_network();
-                    presenter.present(&gpu, frame)?;
+                    if generate {
+                        if presenter.present_generated(&gpu, frame)? {
+                            stats.generated += 1;
+                        }
+                    } else {
+                        presenter.present(&gpu, frame)?;
+                    }
                     if args.pack.is_some() && presenter.using_network() != was {
                         let now = if presenter.using_network() {
                             "model"
@@ -389,6 +469,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                     }
                     stats.present_cpu.add(pass.present);
                     stats.presented += 1;
+                    stats.game += 1;
                     slot = false;
                 }
                 // Nothing new (a static window sends no frames). Don't spin.
@@ -420,13 +501,14 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
                 p.flush(&gpu);
             }
             println!(
-                "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}",
+                "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {}{}",
                 now.duration_since(started).as_secs_f64(),
                 stats.presented,
                 stats.upscale_gpu,
                 stats.present_cpu,
                 stats.added,
                 Vram(gpu.vram()),
+                FrameGen(args.framegen.then_some(stats)),
             );
             total.merge(stats);
             seconds += 1;
@@ -439,6 +521,12 @@ pub fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         total.presented,
         capture.resizes()
     );
+    if args.framegen {
+        println!(
+            "frame generation: {} game frames, {} generated ({} shown in all)",
+            total.game, total.generated, total.presented
+        );
+    }
     println!(
         "added latency (game frame's vblank -> ours): {} ({} samples)",
         total.added, total.added.count
@@ -473,6 +561,7 @@ mod tests {
         assert!(a.border);
         assert!(a.cursor);
         assert!(!a.probe);
+        assert!(!a.framegen);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -492,6 +581,7 @@ mod tests {
             "--no-border",
             "--no-cursor",
             "--probe",
+            "--framegen",
             "--no-debug",
         ])
         .unwrap();
@@ -507,6 +597,7 @@ mod tests {
                 border: false,
                 cursor: false,
                 probe: true,
+                framegen: true,
                 debug: false
             }
         );

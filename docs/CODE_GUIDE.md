@@ -564,6 +564,24 @@ The pieces, all in `crates/gpu`:
   unrolling much more (32 channels per thread, 8 input channels per wait)
   takes FXC over 10 minutes.
 
+- **Frame generation, step 1** (`framegen.rs`, `shaders/blend.hlsl`,
+  `runtime/src/pacing.rs`, #61): `--framegen`. When the game runs well
+  below the monitor's refresh (its frames 1.5 refreshes or more apart, e.g.
+  capped at 30 fps on 60 Hz), each new game frame is shown one refresh
+  late, and the refresh before it shows a frame between it and the previous
+  one (**interpolation**: costs one refresh of latency, never guesses).
+  The upscaler writes into a two-frame history (`FrameHistory`, two
+  output-sized textures) instead of the back buffer; a real frame is then a
+  copy, a generated one a blend of the two (step 1: a plain 50/50 mix, which
+  ghosts on motion, to prove the timing; motion-compensated frames come in
+  later steps). So the model runs on real frames only. `Cadence` takes the
+  game's frame interval as the median of the last 16 gaps between WGC
+  timestamps; `refresh_period` asks DWM for the refresh. A gap of more
+  than three intervals (a pause) drops the older frame, so nothing stale is
+  mixed in. Only real frames go into the added-latency readout; the stats
+  line adds game fps and the share of generated frames. Tests: the mix and
+  copy on WARP, and the cadence/decision logic (plain Rust).
+
 
 The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
@@ -656,6 +674,8 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_degrade.py` | Each degradation's shapes, `area` equals `make_lr`, `point` takes the pixel under each LR center, crops on the block grid degrade like the whole image, mixes parse and draw by weight, `RealPairs` makes LR from the HR crop, and `train --degrade` prints one gate report per degradation. |
 | `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
+| `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
+| `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
 | `pack/tests/conformance.rs` | The Python fixture loads in Rust with exact values, and a dozen malformed variants are rejected. |

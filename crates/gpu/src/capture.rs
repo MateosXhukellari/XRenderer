@@ -263,6 +263,12 @@ impl CapturedFrame {
         self.captured.map(|t| (now_100ns() - t) as f64 / 10_000.0)
     }
 
+    /// WGC's timestamp: 100 ns units on the QPC clock. The gaps between
+    /// frames give the game's frame rate (#61). None as for `age_ms`.
+    pub fn captured(&self) -> Option<i64> {
+        self.captured
+    }
+
     fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,

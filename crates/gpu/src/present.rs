@@ -26,6 +26,12 @@
 //! **Side-by-side view** (#83): with [`Presenter::set_compare`], frames that
 //! go through the network show bicubic on the left half, the model on the
 //! right, and a white line between them (`compare.rs`).
+//!
+//! **Frame generation** (#61): with [`Presenter::set_framegen`], upscaled
+//! frames go into a two-frame history first. [`Presenter::present_generated`]
+//! shows a frame between the previous and the new one, and
+//! [`Presenter::present_held`] shows the new one a refresh later
+//! (`framegen.rs`).
 
 use std::time::Duration;
 
@@ -48,6 +54,7 @@ use windows::core::Interface;
 use crate::clock::ticks_to_100ns;
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::cursor::CursorDraw;
+use crate::framegen::FrameHistory;
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
 use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor};
@@ -131,6 +138,13 @@ pub struct Presenter {
     border: bool,
     /// The mouse cursor drawn over the image in overlay mode (#85).
     cursor: CursorDraw,
+    /// Whether the last upscale drew the side-by-side view.
+    comparing: bool,
+    /// The last two upscaled frames, with frame generation on (#61).
+    history: Option<FrameHistory>,
+    /// A real frame held back behind a generated one: its WGC time (None
+    /// if it has none). Shown by `present_held`.
+    held: Option<Option<i64>>,
 }
 
 impl Presenter {
@@ -202,6 +216,9 @@ impl Presenter {
             timer: GpuTimer::new(&gpu.device)?,
             border: true,
             cursor: CursorDraw::new(gpu)?,
+            comparing: false,
+            history: None,
+            held: None,
         })
     }
 
@@ -246,33 +263,151 @@ impl Presenter {
         unsafe { WaitForSingleObject(self.waitable, ms) == WAIT_OBJECT_0 }
     }
 
+    /// Frame generation on or off (#61, `framegen.rs`): keeps the last two
+    /// upscaled frames (two output-sized textures, made when turned on), so
+    /// [`Presenter::present_generated`] can show a frame between them.
+    pub fn set_framegen(&mut self, gpu: &Gpu, on: bool) -> Result<()> {
+        self.history = if on {
+            Some(FrameHistory::new(gpu, (self.width, self.height))?)
+        } else {
+            None
+        };
+        self.held = None;
+        Ok(())
+    }
+
+    /// Whether a real frame is waiting for [`Presenter::present_held`].
+    pub fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Forget the previous frame, so the next one is not mixed with it
+    /// (after a pause, or when the game was not generating).
+    pub fn forget_previous(&mut self) {
+        if let Some(h) = &mut self.history {
+            h.reset();
+        }
+    }
+
     /// Upscales `frame` into the back buffer and presents it with vsync.
-    /// Frames of any size work; nothing is created per frame.
+    /// Frames of any size work; nothing is created per frame. With frame
+    /// generation on, the frame is also kept as the newest in the history.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
+        self.held = None;
+        self.timer.begin(&gpu.context);
+        match self.history_targets() {
+            Some((uav, tex)) => {
+                self.upscale(gpu, frame, &uav, &tex)?;
+                let h = self.history.as_mut().expect("history_targets checked it");
+                h.push();
+                h.copy_latest(gpu, &self.back);
+            }
+            None => {
+                let (uav, back) = (self.output.clone(), self.back.clone());
+                self.upscale(gpu, frame, &uav, &back)?;
+            }
+        }
+        self.timer.end(&gpu.context);
+        self.finish(gpu, frame, frame.captured)
+    }
+
+    /// Frame generation (#61): upscales `frame` into the history and, if
+    /// there is a previous frame, presents the in-between frame (a 50/50
+    /// mix in step 1) and holds `frame` back for the next refresh
+    /// ([`Presenter::present_held`]). Returns whether it generated; if not
+    /// (no previous frame, or frame generation is off), `frame` itself was
+    /// presented.
+    pub fn present_generated(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
+        let Some((uav, tex)) = self.history_targets() else {
+            self.present(gpu, frame)?;
+            return Ok(false);
+        };
+        self.timer.begin(&gpu.context);
+        self.upscale(gpu, frame, &uav, &tex)?;
+        let h = self.history.as_mut().expect("history_targets checked it");
+        h.push();
+        let generated = h.has_pair();
+        if generated {
+            h.blend(gpu, &self.output, 0.5);
+        } else {
+            h.copy_latest(gpu, &self.back);
+        }
+        self.timer.end(&gpu.context);
+        if generated {
+            // Its latency is not measured: only real frames are, so the
+            // readout shows what generation costs the game's own frames.
+            self.held = Some(frame.captured);
+            self.finish(gpu, frame, None)?;
+        } else {
+            self.finish(gpu, frame, frame.captured)?;
+        }
+        Ok(generated)
+    }
+
+    /// Presents the real frame held back by
+    /// [`Presenter::present_generated`]. `frame` is the same captured frame
+    /// (still the newest; only the cursor reads it). Returns false, doing
+    /// nothing, if no frame is held.
+    pub fn present_held(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
+        let (Some(captured), Some(h)) = (self.held.take(), &self.history) else {
+            return Ok(false);
+        };
+        h.copy_latest(gpu, &self.back);
+        self.finish(gpu, frame, captured)?;
+        Ok(true)
+    }
+
+    /// The history slot the next frame goes into, if frame generation is on
+    /// and the history is the output's size. Cloned COM pointers (a
+    /// reference-count bump, no allocation), so `self` stays free to borrow.
+    fn history_targets(&self) -> Option<(ID3D11UnorderedAccessView, ID3D11Texture2D)> {
+        let h = self.history.as_ref()?;
+        (h.size() == (self.width, self.height)).then(|| {
+            let (uav, tex) = h.incoming();
+            (uav.clone(), tex.clone())
+        })
+    }
+
+    /// Upscales `frame` into `dst` (an output-sized RGBA texture and its
+    /// writable view): the network if it fits, else bicubic, plus the
+    /// side-by-side left half when comparing.
+    fn upscale(
+        &mut self,
+        gpu: &Gpu,
+        frame: &CapturedFrame,
+        dst: &ID3D11UnorderedAccessView,
+        dst_texture: &ID3D11Texture2D,
+    ) -> Result<()> {
         let input = (frame.width, frame.height);
         let output = (self.width, self.height);
-        self.timer.begin(&gpu.context);
         self.used_network = match &mut self.network {
-            Some(net) => net.run(gpu, &frame.view, input, &self.output, output)?,
+            Some(net) => net.run(gpu, &frame.view, input, dst, output)?,
             None => false,
         };
         if !self.used_network {
-            self.upscaler
-                .run(gpu, &frame.view, input, &self.output, output);
+            self.upscaler.run(gpu, &frame.view, input, dst, output);
         }
-        let comparing = match &self.split {
+        self.comparing = match &self.split {
             Some(split) if self.used_network && split.size() == output => {
                 self.upscaler
                     .run(gpu, &frame.view, input, split.uav(), output);
-                split.paste_left(gpu, &self.back);
+                split.paste_left(gpu, dst_texture);
                 true
             }
             _ => false,
         };
+        Ok(())
+    }
+
+    /// Draws the cursor, divider and border over the back buffer and
+    /// presents it with vsync. `captured` (the WGC time of the frame shown)
+    /// is remembered for the latency readout; None skips that.
+    fn finish(&mut self, gpu: &Gpu, frame: &CapturedFrame, captured: Option<i64>) -> Result<()> {
+        let input = (frame.width, frame.height);
+        let output = (self.width, self.height);
         self.cursor
             .draw(gpu, &frame.view, input, &self.output, output);
-        self.timer.end(&gpu.context);
-        if comparing {
+        if self.comparing {
             let rect = divider_rect(self.width, self.height);
             // SAFETY: `target` views our current back buffer and the rect
             // lies inside it (divider_rect clamps it).
@@ -294,7 +429,7 @@ impl Presenter {
         }
         // SAFETY: plain call on our live swap chain.
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()? };
-        let Some(captured) = frame.captured else {
+        let Some(captured) = captured else {
             return Ok(());
         };
         // SAFETY: plain getter on our live swap chain.
