@@ -50,6 +50,10 @@ pub const USAGE: &str =
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
+/// After a restore, how long to wait for a frame before restarting the
+/// capture (#96).
+const RESTART_AFTER: Duration = Duration::from_secs(1);
+
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub window: String,
@@ -390,6 +394,10 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // A minimized game sends no frames (#96): hide the overlay meanwhile
     // instead of showing its last frame frozen.
     let mut game_minimized = false;
+    // Since the game came back, until its first new frame is shown: the
+    // overlay stays hidden meanwhile, so it can never show a stale picture.
+    let mut waiting_since: Option<Instant> = None;
+    let mut last_restart = Instant::now();
 
     loop {
         let pass_start = Instant::now();
@@ -406,9 +414,11 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         watch.windows(Instant::now(), target);
         if target.is_minimized() != game_minimized {
             game_minimized = !game_minimized;
-            if !args.windowed {
-                window.set_visible(!game_minimized);
+            if game_minimized && !args.windowed {
+                window.set_visible(false);
             }
+            // Shown again with the first new frame (below), not now.
+            waiting_since = (!game_minimized).then(Instant::now);
             // Frames from before and after the gap must not be mixed.
             presenter.forget_previous();
             slot = false;
@@ -418,10 +428,33 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                 match (game_minimized, args.windowed) {
                     (true, false) => "minimized: overlay hidden until it is restored",
                     (true, true) => "minimized: no frames until it is restored",
-                    (false, false) => "restored: overlay shown again",
+                    (false, false) => "restored: overlay comes back with its first new frame",
                     (false, true) => "restored",
                 }
             );
+        }
+        // After a restore, WGC sometimes sends nothing more (seen in Sekiro
+        // on 2026-12-17): start a fresh capture session, once a second,
+        // until frames come.
+        if let Some(since) = waiting_since
+            && since.elapsed() >= RESTART_AFTER
+            && last_restart.elapsed() >= RESTART_AFTER
+        {
+            last_restart = Instant::now();
+            match WindowCapture::new(&gpu, target) {
+                Ok(c) => {
+                    capture = c;
+                    println!(
+                        "[{:>8.3} s] no frame for {} ms since the game came back: capture restarted",
+                        started.elapsed().as_secs_f64(),
+                        since.elapsed().as_millis()
+                    );
+                }
+                Err(e) => println!(
+                    "[{:>8.3} s] capture restart failed: {e}",
+                    started.elapsed().as_secs_f64()
+                ),
+            }
         }
         if !slot && !game_minimized {
             let t = Instant::now();
@@ -456,7 +489,9 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         }
         if game_minimized {
             // Nothing to show; the cursor lock let go above (the game is
-            // not focused). Keep the stats and the soak check running.
+            // not focused). Keep the stats and the soak check running, and
+            // keep emptying WGC's queue so it can't fill up and stall.
+            let _ = capture.latest_frame();
             std::thread::sleep(Duration::from_millis(20));
         } else if slot && presenter.holding() {
             // The real frame behind last refresh's generated one (#61).
@@ -520,6 +555,16 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                     stats.presented += 1;
                     stats.game += 1;
                     slot = false;
+                    if let Some(since) = waiting_since.take() {
+                        if !args.windowed {
+                            window.set_visible(true);
+                        }
+                        println!(
+                            "[{:>8.3} s] first frame {} ms after the game came back: overlay shown",
+                            started.elapsed().as_secs_f64(),
+                            since.elapsed().as_millis()
+                        );
+                    }
                 }
                 // Nothing new (a static window sends no frames). Don't spin.
                 None => std::thread::sleep(Duration::from_millis(1)),

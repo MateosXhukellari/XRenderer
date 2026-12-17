@@ -426,11 +426,15 @@ latency (below). Stop it with Ctrl+C or
 overlay used to keep showing the last one, frozen. Now, while the game is
 minimized (Alt+Tab from a fullscreen-style game can do it), the overlay is
 hidden (`OutputWindow::set_visible`), the cursor is let go, and the loop
-only keeps the stats and soak check ticking. On restore the overlay comes
-back and `forget_previous` makes sure frame generation doesn't mix a frame
-from before the gap with one after (it also drops a held-back frame). The
-log says `game minimized: overlay hidden ...` / `game restored: overlay
-shown again`. `--windowed` is a normal window, so it stays visible.
+only keeps the stats and soak check ticking (and empties WGC's queue). On
+restore the overlay stays hidden until the first new frame is shown, so it
+never shows a stale picture, and `forget_previous` makes sure frame
+generation doesn't mix a frame from before the gap with one after (it also
+drops a held-back frame). After one restore in Sekiro WGC sent no frames
+at all, so with none for 1 s the capture is restarted (a new session, once
+a second until frames come). The log says `game minimized: ...`, `game
+restored: ...`, `capture restarted` and `first frame ... overlay shown`.
+`--windowed` is a normal window, so it stays visible.
 
 **Event log** (`runtime/src/watch.rs`, #72): each line starts with the
 seconds since start (`[  12.345 s]`), and so does the stats line. Unusual
