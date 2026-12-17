@@ -50,7 +50,7 @@ pub use cursor::{
 pub use device::{Gpu, process_memory};
 pub use framegen::refresh_period;
 pub use network::Network;
-pub use present::Presenter;
+pub use present::{Presenter, ShownLatency};
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
 pub use window::{OutputWindow, set_dpi_aware};
 

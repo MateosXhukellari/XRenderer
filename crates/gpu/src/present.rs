@@ -51,7 +51,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::Interface;
 
-use crate::clock::ticks_to_100ns;
+use crate::clock::{now_100ns, ticks_to_100ns};
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::cursor::CursorDraw;
 use crate::framegen::FrameHistory;
@@ -98,13 +98,55 @@ fn border_thickness(buffer_width: u32, window_width: u32) -> u32 {
 /// loop doesn't allocate. Presents older than this are simply not measured.
 const IN_FLIGHT: usize = 8;
 
-/// When a present happened and when its frame was captured.
+/// When a present happened and when its frame was captured. All times in
+/// 100 ns units on the QPC clock.
 #[derive(Clone, Copy, Default)]
 struct InFlight {
     /// DXGI's present ID (GetLastPresentCount). 0 = empty slot.
     present_id: u32,
-    /// WGC capture time, 100 ns units on the QPC clock.
+    /// WGC capture time.
     captured: i64,
+    /// When the loop took the frame from capture to upscale it.
+    picked: i64,
+    /// Just before and just after the Present call.
+    before_present: i64,
+    after_present: i64,
+    /// Shown a refresh late, behind a generated frame (#61).
+    held: bool,
+}
+
+/// Where one shown frame's added latency went (#97). `total` = WGC capture
+/// -> on screen; the four parts add up to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownLatency {
+    pub total: Duration,
+    /// Capture -> the loop took the frame (waiting for a free refresh slot).
+    pub pickup: Duration,
+    /// Took it -> Present called: upscaling, plus the one-refresh hold of a
+    /// real frame behind a generated one.
+    pub before_present: Duration,
+    /// Inside the Present call.
+    pub in_present: Duration,
+    /// Present returned -> on screen (GPU work and the display queue).
+    pub to_screen: Duration,
+    /// The frame was held back behind a generated one.
+    pub held: bool,
+}
+
+impl ShownLatency {
+    /// The split from four QPC times and the vblank it was shown at (100 ns
+    /// units). None if the clocks don't line up (see `from_100ns`).
+    fn split(f: &InFlight, shown: i64) -> Option<Self> {
+        let part = |a: i64, b: i64| Duration::from_nanos((b - a).max(0) as u64 * 100);
+        Some(Self {
+            total: from_100ns(shown - f.captured)?,
+            pickup: part(f.captured, f.picked),
+            before_present: part(f.picked, f.before_present),
+            in_present: part(f.before_present, f.after_present),
+            to_screen: part(f.after_present, shown),
+            held: f.held,
+        })
+    }
 }
 
 pub struct Presenter {
@@ -143,8 +185,10 @@ pub struct Presenter {
     /// The last two upscaled frames, with frame generation on (#61).
     history: Option<FrameHistory>,
     /// A real frame held back behind a generated one: its WGC time (None
-    /// if it has none). Shown by `present_held`.
-    held: Option<Option<i64>>,
+    /// if it has none) and when the loop took it. Shown by `present_held`.
+    held: Option<(Option<i64>, i64)>,
+    /// When the loop took the frame now being presented (100 ns, QPC).
+    picked: i64,
 }
 
 impl Presenter {
@@ -219,6 +263,7 @@ impl Presenter {
             comparing: false,
             history: None,
             held: None,
+            picked: 0,
         })
     }
 
@@ -294,6 +339,7 @@ impl Presenter {
     /// generation on, the frame is also kept as the newest in the history.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
         self.held = None;
+        self.picked = now_100ns();
         self.timer.begin(&gpu.context);
         match self.history_targets() {
             Some((uav, tex)) => {
@@ -308,7 +354,7 @@ impl Presenter {
             }
         }
         self.timer.end(&gpu.context);
-        self.finish(gpu, frame, frame.captured)
+        self.finish(gpu, frame, frame.captured, self.picked, false)
     }
 
     /// Frame generation (#61): upscales `frame` into the history and, if
@@ -322,6 +368,7 @@ impl Presenter {
             self.present(gpu, frame)?;
             return Ok(false);
         };
+        self.picked = now_100ns();
         self.timer.begin(&gpu.context);
         self.upscale(gpu, frame, &uav, &tex)?;
         let h = self.history.as_mut().expect("history_targets checked it");
@@ -336,10 +383,10 @@ impl Presenter {
         if generated {
             // Its latency is not measured: only real frames are, so the
             // readout shows what generation costs the game's own frames.
-            self.held = Some(frame.captured);
-            self.finish(gpu, frame, None)?;
+            self.held = Some((frame.captured, self.picked));
+            self.finish(gpu, frame, None, self.picked, false)?;
         } else {
-            self.finish(gpu, frame, frame.captured)?;
+            self.finish(gpu, frame, frame.captured, self.picked, false)?;
         }
         Ok(generated)
     }
@@ -349,11 +396,11 @@ impl Presenter {
     /// (still the newest; only the cursor reads it). Returns false, doing
     /// nothing, if no frame is held.
     pub fn present_held(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
-        let (Some(captured), Some(h)) = (self.held.take(), &self.history) else {
+        let (Some((captured, picked)), Some(h)) = (self.held.take(), &self.history) else {
             return Ok(false);
         };
         h.copy_latest(gpu, &self.back);
-        self.finish(gpu, frame, captured)?;
+        self.finish(gpu, frame, captured, picked, true)?;
         Ok(true)
     }
 
@@ -401,8 +448,16 @@ impl Presenter {
 
     /// Draws the cursor, divider and border over the back buffer and
     /// presents it with vsync. `captured` (the WGC time of the frame shown)
-    /// is remembered for the latency readout; None skips that.
-    fn finish(&mut self, gpu: &Gpu, frame: &CapturedFrame, captured: Option<i64>) -> Result<()> {
+    /// is remembered for the latency readout, with `picked` (when the loop
+    /// took it) and `held` (shown behind a generated frame); None skips that.
+    fn finish(
+        &mut self,
+        gpu: &Gpu,
+        frame: &CapturedFrame,
+        captured: Option<i64>,
+        picked: i64,
+        held: bool,
+    ) -> Result<()> {
         let input = (frame.width, frame.height);
         let output = (self.width, self.height);
         self.cursor
@@ -427,8 +482,10 @@ impl Presenter {
                     .ClearView(&self.target, &BORDER_COLOR, Some(&rects))
             };
         }
+        let before_present = now_100ns();
         // SAFETY: plain call on our live swap chain.
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()? };
+        let after_present = now_100ns();
         let Some(captured) = captured else {
             return Ok(());
         };
@@ -437,6 +494,10 @@ impl Presenter {
             self.in_flight[self.next] = InFlight {
                 present_id: id,
                 captured,
+                picked,
+                before_present,
+                after_present,
+                held,
             };
             self.next = (self.next + 1) % IN_FLIGHT;
         }
@@ -452,7 +513,7 @@ impl Presenter {
     /// Added latency (see the module docs) for the present that DXGI most
     /// recently reported as shown, if we remember it and haven't reported it yet. Call once
     /// per loop; each present is reported at most once.
-    pub fn displayed_latency(&mut self) -> Option<Duration> {
+    pub fn displayed_latency(&mut self) -> Option<ShownLatency> {
         let mut stats = DXGI_FRAME_STATISTICS::default();
         // SAFETY: `stats` is a writable struct of the right type. It fails
         // (e.g. "disjoint") until the first frame is shown, or after a mode
@@ -463,7 +524,7 @@ impl Presenter {
             .iter_mut()
             .find(|s| s.present_id != 0 && s.present_id == stats.PresentCount)?;
         let shown = ticks_to_100ns(stats.SyncQPCTime);
-        let latency = from_100ns(shown - slot.captured);
+        let latency = ShownLatency::split(slot, shown);
         *slot = InFlight::default();
         latency
     }
@@ -529,5 +590,38 @@ mod tests {
         assert_eq!(from_100ns(166_667), Some(Duration::from_nanos(16_666_700)));
         assert_eq!(from_100ns(-1), None);
         assert_eq!(from_100ns(10_000_001), None);
+    }
+}
+
+#[cfg(test)]
+mod latency_tests {
+    use super::{InFlight, ShownLatency};
+    use std::time::Duration;
+
+    #[test]
+    fn split_parts_add_up_to_the_total() {
+        let ms = |n: i64| n * 10_000;
+        let f = InFlight {
+            present_id: 7,
+            captured: ms(1000),
+            picked: ms(1010),
+            before_present: ms(1030),
+            after_present: ms(1031),
+            held: true,
+        };
+        let l = ShownLatency::split(&f, ms(1130)).unwrap();
+        let d = |n| Duration::from_millis(n);
+        assert_eq!(l.total, d(130));
+        assert_eq!(
+            (l.pickup, l.before_present, l.in_present, l.to_screen),
+            (d(10), d(20), d(1), d(99))
+        );
+        assert_eq!(
+            l.pickup + l.before_present + l.in_present + l.to_screen,
+            l.total
+        );
+        assert!(l.held);
+        // Clocks that don't line up give nothing rather than nonsense.
+        assert_eq!(ShownLatency::split(&f, ms(900)), None);
     }
 }

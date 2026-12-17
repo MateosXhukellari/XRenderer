@@ -428,7 +428,11 @@ events get their own line: a **frame gap** (no new game frame for 100 ms or
 more, with the new frame's age: how long after WGC's timestamp it reached
 us), a **loop stall** (one pass of the loop took 100 ms or more, split into
 messages / wait / capture / upscale+Present), a **latency spike** (100 ms
-or more added), every change of the window with the **keyboard** (marked
+or more added, split since #97 into capture -> our pickup, pickup ->
+Present, inside Present, and Present -> on screen, and marked when the
+frame was a real one held behind a generated frame; `ShownLatency`, from
+QPC times the presenter keeps per present; the end of the run counts the
+spikes by their biggest part), every change of the window with the **keyboard** (marked
 the game, NOT the game, or XRender itself, with process id, title and
 class), and changes to the **game window** (client size, minimized,
 visible, or another window taking its title). So a freeze reads as: a gap
@@ -688,6 +692,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
+| `runtime/src/watch.rs` unit tests | Frame gaps from 100 ms, sizes print without allocating, and latency spikes are counted by their biggest part (with held frames) for the end summary. `gpu/src/present.rs` checks that a spike's four parts add up to its total. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |

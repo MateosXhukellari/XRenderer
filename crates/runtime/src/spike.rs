@@ -499,9 +499,9 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                 None => std::thread::sleep(Duration::from_millis(1)),
             }
         }
-        if let Some(d) = presenter.displayed_latency() {
-            stats.added.add(d);
-            watch.latency(Instant::now(), d);
+        if let Some(l) = presenter.displayed_latency() {
+            stats.added.add(l.total);
+            watch.latency(Instant::now(), &l);
         }
         if let Some(d) = presenter.upscale_gpu_time(&gpu) {
             stats.upscale_gpu.add(d);
@@ -558,6 +558,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         "added latency (game frame's vblank -> ours): {} ({} samples)",
         total.added, total.added.count
     );
+    println!("{}", watch.spike_summary());
     println!(
         "upscale GPU time: {} ({} samples)",
         total.upscale_gpu, total.upscale_gpu.count
