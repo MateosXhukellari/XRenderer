@@ -422,6 +422,27 @@ Present, the upscale pass's GPU time and VRAM use (#15), and the added
 latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
+**Game minimized** (#96): a minimized window sends no frames, so the
+overlay used to keep showing the last one, frozen. Now, while the game is
+minimized (Alt+Tab from a fullscreen-style game can do it), the overlay is
+hidden (`OutputWindow::set_visible`), the cursor is let go, and the loop
+only keeps the stats and soak check ticking (and empties WGC's queue). On
+restore the overlay stays hidden until the first new frame is shown, so it
+never shows a stale picture, and `forget_previous` makes sure frame
+generation doesn't mix a frame from before the gap with one after (it also
+drops a held-back frame). After one restore in Sekiro WGC sent no frames
+at all, so with none for 1 s the capture is restarted (a new session, once
+a second until frames come). That was not enough: fresh sessions on the
+same device stayed empty for minutes (and the process's VRAM dropped from
+51 to 6 MB) while a new XRender process captured the game at once. So
+with still no frame 3 s after the restore, `run` returns
+`Outcome::Rebuild` (after printing the summary so far and whether
+`Gpu::removed_reason` reports the device as removed) and `main` starts
+the run again: new device, capture, window and presenter. At most 20
+rebuilds per run. The log says `game minimized: ...`, `game
+restored: ...`, `capture restarted` and `first frame ... overlay shown`.
+`--windowed` is a normal window, so it stays visible.
+
 **Event log** (`runtime/src/watch.rs`, #72): each line starts with the
 seconds since start (`[  12.345 s]`), and so does the stats line. Unusual
 events get their own line: a **frame gap** (no new game frame for 100 ms or

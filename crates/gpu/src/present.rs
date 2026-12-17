@@ -282,8 +282,10 @@ impl Presenter {
     }
 
     /// Forget the previous frame, so the next one is not mixed with it
-    /// (after a pause, or when the game was not generating).
+    /// (after a pause, or when the game was not generating), and drop a
+    /// held-back real frame, which would be stale by then.
     pub fn forget_previous(&mut self) {
+        self.held = None;
         if let Some(h) = &mut self.history {
             h.reset();
         }
