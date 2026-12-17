@@ -164,6 +164,24 @@ expect a bigger model to rescue a weak result.
   compiles `shaders/*.hlsl` with FXC from the Windows SDK at build time.
   Cost: no `dot4add_i8packed` and no explicit 16-bit types (see #3 above).
   Revisit only if #14 shows the network can't fit the budget without them.
+- 2026-12-17: **Frame generation (#61): interpolation, motion-compensated,
+  at output size.** A new game frame is shown one refresh late, after a
+  frame halfway between it and the previous one (interpolation; never
+  guesses, unlike extrapolation, which wobbles when motion changes). The
+  in-between frame follows the motion (the `global_full` method from
+  `framegen.py`, ported to compute shaders; CODE_GUIDE 3.15 and the GPU
+  section). It is made from the upscaled frames, so the upscaler runs only
+  on real frames. On by itself when the game runs at 2/3 of the refresh or
+  less (e.g. 30 fps on 60 Hz). Exact repeats from the capture are skipped:
+  Monster Hunter World hands Windows some frames twice. Measured on the GTX
+  1660 Ti: motion pass 1.46 ms at 1280x720, 3.13 ms at 1920x1080
+  (`bench_motion`); live, MHW capped at 30 fps, 1799 s: 60 fps shown, 50%
+  generated, added latency avg 42.5 ms (17 ms without frame generation),
+  one spike >= 100 ms, RAM and VRAM flat. The owner's verdict: "felt
+  incredible"; in-game motion blur hurts it (blurred edges are harder to
+  match), so the hint is to turn motion blur off. Not done: generating at
+  other points than halfway (45 -> 60 fps, or 3x), which uneven frame
+  rates would need.
 
 ### Rust vs C++20 runtime: spike findings (#10)
 The decision comes after the one-day spike (issue 10). Criteria: how painful
