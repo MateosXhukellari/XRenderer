@@ -22,6 +22,10 @@ mod spike;
 #[cfg(windows)]
 mod watch;
 
+/// Most full rebuilds (new device, capture and window) in one run (#96).
+#[cfg(windows)]
+const MAX_REBUILDS: u32 = 20;
+
 #[cfg(windows)]
 fn main() {
     let args = match spike::Args::parse(std::env::args().skip(1)) {
@@ -31,13 +35,29 @@ fn main() {
             std::process::exit(2);
         }
     };
-    match spike::run(&args) {
-        Ok(true) => {}
-        // --soak and memory grew (#20).
-        Ok(false) => std::process::exit(3),
-        Err(e) => {
-            eprintln!("xrender-runtime: {e}");
-            std::process::exit(1);
+    // A rebuild starts the whole run again with a new device (#96); the
+    // summary above it covers the part before. Limited, so a game that
+    // never sends frames again doesn't loop forever.
+    let mut rebuilds = 0;
+    loop {
+        match spike::run(&args) {
+            Ok(spike::Outcome::Rebuild) if rebuilds < MAX_REBUILDS => {
+                rebuilds += 1;
+                println!("--- rebuild {rebuilds} of at most {MAX_REBUILDS}: starting again ---");
+            }
+            Ok(spike::Outcome::Rebuild) => {
+                eprintln!(
+                    "xrender-runtime: still no frames after {MAX_REBUILDS} rebuilds; giving up"
+                );
+                std::process::exit(1);
+            }
+            Ok(spike::Outcome::Done(true)) => break,
+            // --soak and memory grew (#20).
+            Ok(spike::Outcome::Done(false)) => std::process::exit(3),
+            Err(e) => {
+                eprintln!("xrender-runtime: {e}");
+                std::process::exit(1);
+            }
         }
     }
 }

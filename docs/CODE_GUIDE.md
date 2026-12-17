@@ -432,7 +432,14 @@ never shows a stale picture, and `forget_previous` makes sure frame
 generation doesn't mix a frame from before the gap with one after (it also
 drops a held-back frame). After one restore in Sekiro WGC sent no frames
 at all, so with none for 1 s the capture is restarted (a new session, once
-a second until frames come). The log says `game minimized: ...`, `game
+a second until frames come). That was not enough: fresh sessions on the
+same device stayed empty for minutes (and the process's VRAM dropped from
+51 to 6 MB) while a new XRender process captured the game at once. So
+with still no frame 3 s after the restore, `run` returns
+`Outcome::Rebuild` (after printing the summary so far and whether
+`Gpu::removed_reason` reports the device as removed) and `main` starts
+the run again: new device, capture, window and presenter. At most 20
+rebuilds per run. The log says `game minimized: ...`, `game
 restored: ...`, `capture restarted` and `first frame ... overlay shown`.
 `--windowed` is a normal window, so it stays visible.
 

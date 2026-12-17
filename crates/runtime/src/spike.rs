@@ -53,6 +53,19 @@ pub const USAGE: &str =
 /// After a restore, how long to wait for a frame before restarting the
 /// capture (#96).
 const RESTART_AFTER: Duration = Duration::from_secs(1);
+/// ... and before rebuilding everything (device, capture, window): in
+/// Sekiro a fresh capture on the same device stayed empty for minutes while
+/// a new process captured the game at once.
+const REBUILD_AFTER: Duration = Duration::from_secs(3);
+
+/// How a run ended.
+pub enum Outcome {
+    /// Finished; false if `--soak` saw memory grow (#20).
+    Done(bool),
+    /// No frames after the game came back even with new captures: start
+    /// again with a new device (#96).
+    Rebuild,
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
@@ -260,7 +273,7 @@ fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
 
 /// Runs until the window closes, Ctrl+C or `--seconds`. Returns false when
 /// `--soak` was given and memory grew (#20).
-pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
+pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     set_dpi_aware();
     // Ctrl+C ends the loop instead of the process, so the cursor is always
     // given back (#85) and the summary is printed.
@@ -398,6 +411,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // overlay stays hidden meanwhile, so it can never show a stale picture.
     let mut waiting_since: Option<Instant> = None;
     let mut last_restart = Instant::now();
+    let mut rebuild = false;
 
     loop {
         let pass_start = Instant::now();
@@ -436,6 +450,21 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         // After a restore, WGC sometimes sends nothing more (seen in Sekiro
         // on 2026-12-17): start a fresh capture session, once a second,
         // until frames come.
+        if let Some(since) = waiting_since
+            && since.elapsed() >= REBUILD_AFTER
+        {
+            let device = match gpu.removed_reason() {
+                Some(e) => format!("the D3D device was removed: {e}"),
+                None => "the D3D device still reports OK".to_string(),
+            };
+            println!(
+                "[{:>8.3} s] still no frame {} ms after the game came back ({device}): rebuilding device, capture and window",
+                started.elapsed().as_secs_f64(),
+                since.elapsed().as_millis()
+            );
+            rebuild = true;
+            break;
+        }
         if let Some(since) = waiting_since
             && since.elapsed() >= RESTART_AFTER
             && last_restart.elapsed() >= RESTART_AFTER
@@ -665,7 +694,12 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             );
         }
     }
-    Ok(!(args.soak && matches!(verdict, Verdict::Done { .. }) && !verdict.flat()))
+    if rebuild {
+        return Ok(Outcome::Rebuild);
+    }
+    Ok(Outcome::Done(
+        !(args.soak && matches!(verdict, Verdict::Done { .. }) && !verdict.flat()),
+    ))
 }
 
 #[cfg(test)]
