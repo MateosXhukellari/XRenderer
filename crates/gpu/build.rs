@@ -19,9 +19,21 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("edge_probe", "main", "cs_5_0"),
     ("cursor", "main", "cs_5_0"),
     ("blend", "main", "cs_5_0"),
+    ("fg_luma", "main", "cs_5_0"),
+    ("fg_down", "main", "cs_5_0"),
+    ("fg_global", "main", "cs_5_0"),
+    ("fg_pick", "main", "cs_5_0"),
+    ("fg_search_wide", "main", "cs_5_0"),
+    ("fg_search_narrow", "main", "cs_5_0"),
+    ("fg_median", "main", "cs_5_0"),
+    ("fg_warp", "main", "cs_5_0"),
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
-const INCLUDES: &[&str] = &["bicubic_common.hlsli", "conv_common.hlsli"];
+const INCLUDES: &[&str] = &[
+    "bicubic_common.hlsli",
+    "conv_common.hlsli",
+    "fg_common.hlsli",
+];
 fn main() {
     println!("cargo:rerun-if-env-changed=XRENDER_FXC");
     // Off Windows the crate compiles to nothing, so there is nothing to build.

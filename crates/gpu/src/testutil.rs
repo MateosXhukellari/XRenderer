@@ -6,7 +6,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT,
+    DXGI_FORMAT_R32G32_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use crate::Gpu;
@@ -132,6 +133,69 @@ pub(crate) fn read_rgba(gpu: &Gpu, tex: &ID3D11Texture2D, w: u32, h: u32) -> Vec
             })
         });
         let v = rows.collect();
+        gpu.context.Unmap(&read, 0);
+        v
+    }
+}
+
+/// An RGBA input texture (like an upscaled frame) holding `rgba`, and its
+/// view.
+pub(crate) fn rgba_src(
+    gpu: &Gpu,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> (ID3D11Texture2D, ID3D11ShaderResourceView) {
+    assert_eq!(rgba.len(), (w * h * 4) as usize);
+    let t = texture(
+        gpu,
+        w,
+        h,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        false,
+        Some(rgba),
+    );
+    let mut v = None;
+    // SAFETY: a view of a live texture with the SRV bind flag.
+    unsafe {
+        gpu.device
+            .CreateShaderResourceView(&t, None, Some(&mut v))
+            .unwrap()
+    };
+    (t, v.unwrap())
+}
+
+/// Reads back a float texture with `channels` (1 or 2) 32-bit channels,
+/// row by row.
+pub(crate) fn read_floats(
+    gpu: &Gpu,
+    tex: &ID3D11Texture2D,
+    w: u32,
+    h: u32,
+    channels: usize,
+) -> Vec<f32> {
+    let format = match channels {
+        1 => DXGI_FORMAT_R32_FLOAT,
+        2 => DXGI_FORMAT_R32G32_FLOAT,
+        _ => panic!("1 or 2 channels"),
+    };
+    let read = texture(gpu, w, h, format, 0, true, None);
+    let row_len = w as usize * channels;
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: same-size, same-format textures; the staging texture is
+    // CPU-readable and mapped only while we read `row_len` floats from each
+    // of its `h` rows (RowPitch apart), then unmapped.
+    unsafe {
+        gpu.context.CopyResource(&read, tex);
+        gpu.context
+            .Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .unwrap();
+        let mut v = Vec::with_capacity(row_len * h as usize);
+        for y in 0..h as usize {
+            let row = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
+            v.extend_from_slice(std::slice::from_raw_parts(row.cast::<f32>(), row_len));
+        }
         gpu.context.Unmap(&read, 0);
         v
     }

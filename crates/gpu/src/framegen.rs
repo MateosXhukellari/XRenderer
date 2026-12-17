@@ -7,10 +7,10 @@
 //! refresh, at the cost of one refresh (16.7 ms) of extra latency.
 //!
 //! Frames are generated at output size from the **upscaled** frames, so the
-//! upscaler (bicubic or the model) runs only on real frames. In step 1 the
-//! in-between frame is a plain 50/50 mix (`shaders/blend.hlsl`): it ghosts on
-//! motion, and is there to prove the pacing. Motion-compensated frames come
-//! in later steps.
+//! upscaler (bicubic or the model) runs only on real frames. The in-between
+//! frame is either a plain 50/50 mix (`shaders/blend.hlsl`, step 1: ghosts on
+//! motion, kept to compare) or follows the motion between the two frames
+//! ([`FrameGenMode::Motion`], `motion.rs`, step 3).
 //!
 //! [`refresh_period`] tells the runtime how long one monitor refresh is, so
 //! it can tell a game that keeps up with the monitor (nothing to generate)
@@ -29,6 +29,7 @@ use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 
 use crate::clock::ticks_to_100ns;
+use crate::motion::Motion;
 use crate::{Gpu, Result};
 
 /// FXC output from build.rs.
@@ -61,6 +62,16 @@ struct Params {
     size: [u32; 2],
     t: f32,
     _pad: f32,
+}
+
+/// How the in-between frame is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGenMode {
+    /// A plain 50/50 mix of the two frames (step 1): ghosts on motion.
+    Mix,
+    /// Follows the motion between the two frames (`motion.rs`). Falls back
+    /// to the mix below 128x128 px output.
+    Motion,
 }
 
 /// One upscaled frame: an output-sized RGBA texture the upscaler writes and
@@ -122,10 +133,16 @@ pub(crate) struct FrameHistory {
     size: (u32, u32),
     shader: ID3D11ComputeShader,
     params: ID3D11Buffer,
+    /// Present with [`FrameGenMode::Motion`] (and a big enough output).
+    motion: Option<Motion>,
 }
 
 impl FrameHistory {
-    pub(crate) fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+    pub(crate) fn new(gpu: &Gpu, size: (u32, u32), mode: FrameGenMode) -> Result<Self> {
+        let motion = match mode {
+            FrameGenMode::Motion => Motion::new(gpu, size)?,
+            FrameGenMode::Mix => None,
+        };
         let mut shader = None;
         let mut params = None;
         let desc = D3D11_BUFFER_DESC {
@@ -148,7 +165,13 @@ impl FrameHistory {
             size,
             shader: shader.expect("CreateComputeShader succeeded without a shader"),
             params: params.expect("CreateBuffer succeeded without a buffer"),
+            motion,
         })
+    }
+
+    /// Whether in-between frames follow the motion (else: the 50/50 mix).
+    pub(crate) fn follows_motion(&self) -> bool {
+        self.motion.is_some()
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
@@ -165,6 +188,9 @@ impl FrameHistory {
     /// The frame written to [`FrameHistory::incoming`] is now the newest.
     pub(crate) fn push(&mut self) {
         self.latest = 1 - self.latest;
+        if let Some(m) = &mut self.motion {
+            m.frame_replaced(self.latest);
+        }
         self.filled = (self.filled + 1).min(2);
     }
 
@@ -177,6 +203,21 @@ impl FrameHistory {
     /// mixing it with the next one would show something stale).
     pub(crate) fn reset(&mut self) {
         self.filled = self.filled.min(1);
+    }
+
+    /// Writes the frame halfway between the previous and the newest frame
+    /// into `dst` (our size): following the motion, or the 50/50 mix.
+    pub(crate) fn middle(&mut self, gpu: &Gpu, dst: &ID3D11UnorderedAccessView) {
+        let (prev, next) = (1 - self.latest, self.latest);
+        match &mut self.motion {
+            Some(m) => m.interpolate(
+                gpu,
+                (prev, &self.slots[prev].srv),
+                (next, &self.slots[next].srv),
+                dst,
+            ),
+            None => self.blend(gpu, dst, 0.5),
+        }
     }
 
     /// Writes `lerp(previous, newest, t)` into `dst` (our size).
@@ -224,7 +265,7 @@ impl FrameHistory {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameHistory, refresh_period};
+    use super::{FrameGenMode, FrameHistory, refresh_period};
     use crate::Gpu;
     use crate::testutil::{read_rgba, rgba_texture, src_texture};
     use crate::upscale::Upscaler;
@@ -237,7 +278,8 @@ mod tests {
         let (w, h) = (5, 3);
         let (_r, red) = src_texture(&gpu, 1, 1, &[0, 0, 255, 255]);
         let (_b, blue) = src_texture(&gpu, 1, 1, &[255, 0, 0, 255]);
-        let mut hist = FrameHistory::new(&gpu, (w, h)).unwrap();
+        let mut hist = FrameHistory::new(&gpu, (w, h), FrameGenMode::Mix).unwrap();
+        assert!(!hist.follows_motion());
         assert!(!hist.has_pair());
         up.run(&gpu, &red, (1, 1), hist.incoming().0, (w, h));
         hist.push();
