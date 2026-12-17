@@ -933,7 +933,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `gpu/src/remote.rs` unit tests | A stop signal reaches the listener by name, there is nothing to stop before it listens, and listed window titles are unique and not empty. |
 | `apps/gui` unit tests | Settings become the right runtime arguments (and old settings files load), real stats lines parse, and the log reader follows a growing file, a cut line and a new run. |
-| `runtime/src/log.rs` unit tests | Lines go to the `--log` file as UTF-8 and can be read before it is closed; nothing more is written after `close`. |
+| `runtime/src/log.rs` unit tests | Lines go to a log file as UTF-8 and can be read while it is still open (flushed line by line). |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
