@@ -6,9 +6,9 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use xrender_gpu::{
-    CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, SystemCursor,
-    TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period, scaled_position,
-    set_dpi_aware, stop_requested,
+    CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, QuickEditOff,
+    SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period,
+    scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
@@ -17,7 +17,7 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--soak] [--log FILE] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -47,6 +47,9 @@ pub const USAGE: &str =
                    grew from the second minute to the last one. The
                    check is printed after any run of 3 minutes or more;
                    meant for runs of an hour
+  --log FILE       also write every line to FILE (UTF-8), flushed line by
+                   line, so the end summary survives Ctrl+C (#98). Use it
+                   instead of `| Tee-Object`, which Ctrl+C stops
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -63,6 +66,7 @@ pub struct Args {
     pub probe: bool,
     pub framegen: bool,
     pub soak: bool,
+    pub log: Option<String>,
     pub debug: bool,
 }
 
@@ -80,6 +84,7 @@ impl Args {
             probe: false,
             framegen: false,
             soak: false,
+            log: None,
             debug: cfg!(debug_assertions),
         };
         while let Some(a) = it.next() {
@@ -108,6 +113,7 @@ impl Args {
                 "--probe" => args.probe = true,
                 "--framegen" => args.framegen = true,
                 "--soak" => args.soak = true,
+                "--log" => args.log = Some(it.next().ok_or("--log needs a file name")?),
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -261,6 +267,13 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // Ctrl+C ends the loop instead of the process, so the cursor is always
     // given back (#85) and the summary is printed.
     catch_ctrl_c()?;
+    // A click in the console would pause us at the next line (#98).
+    let quick_edit = QuickEditOff::new();
+    if quick_edit.changed() {
+        println!(
+            "console: text selection (QuickEdit) off while running, so a click can't pause XRender"
+        );
+    }
     let target = TargetWindow::find(&args.window).ok_or_else(|| {
         format!(
             "no window titled {:?}. Is it open? The title must match exactly.",
@@ -619,6 +632,7 @@ mod tests {
         assert!(!a.probe);
         assert!(!a.framegen);
         assert!(!a.soak);
+        assert_eq!(a.log, None);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -640,6 +654,8 @@ mod tests {
             "--probe",
             "--framegen",
             "--soak",
+            "--log",
+            "data/run.log",
             "--no-debug",
         ])
         .unwrap();
@@ -657,6 +673,7 @@ mod tests {
                 probe: true,
                 framegen: true,
                 soak: true,
+                log: Some("data/run.log".into()),
                 debug: false
             }
         );
@@ -667,6 +684,7 @@ mod tests {
         assert!(parse(&["--seconds", "x"]).is_err());
         assert!(parse(&["--window"]).is_err());
         assert!(parse(&["--pack"]).is_err());
+        assert!(parse(&["--log"]).is_err());
         assert!(parse(&["--compare"]).is_err()); // needs --pack
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());

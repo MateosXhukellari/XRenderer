@@ -20,6 +20,7 @@
 //!   kept in the game and hidden, and drawn at its scaled position (#85).
 //! - [`EdgeProbe`]: how hard the captured frame's edges are, as a histogram
 //!   of numbers (#75), to match the training data to the game.
+//! - [`QuickEditOff`]: clicks in the console can't pause the runtime (#98).
 //! - Frame generation (#61, `framegen.rs`): [`Presenter::set_framegen`]
 //!   keeps the last two upscaled frames and shows a frame between them;
 //!   [`refresh_period`] says how long one monitor refresh is.
@@ -31,6 +32,7 @@
 mod capture;
 mod clock;
 mod compare;
+mod console;
 mod cursor;
 mod device;
 mod framegen;
@@ -44,6 +46,7 @@ mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use console::QuickEditOff;
 pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };
