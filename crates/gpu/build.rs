@@ -27,6 +27,7 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("fg_search_narrow", "main", "cs_5_0"),
     ("fg_median", "main", "cs_5_0"),
     ("fg_warp", "main", "cs_5_0"),
+    ("fg_repeat", "main", "cs_5_0"),
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
 const INCLUDES: &[&str] = &[

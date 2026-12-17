@@ -612,6 +612,15 @@ The pieces, all in `crates/gpu`:
   a middle frame over 40 dB and 15 dB above the mix; still frames give zero
   vectors.
 
+- **Repeated captures** (`repeat.rs`, `shaders/fg_repeat.hlsl`, #61): with
+  frame generation on, each captured frame is compared with the previous
+  one on a grid of every 4th pixel; an exact repeat is skipped (not
+  counted by `Cadence`, not shown; the slot waits for the next new frame).
+  Monster Hunter World capped at 30 fps reached the capture as 60 updates a
+  second, so the cadence said 60 fps and nothing was generated. The answer
+  is read back at once (the CPU waits for the GPU); the stats line shows
+  `repeats N (check ...)` with that wait, and the summary the totals.
+
 - **Memory soak check** (`runtime/src/soak.rs`, `gpu::process_memory`,
   #20): once a second the runtime reads its private RAM
   (`GetProcessMemoryInfo`, "private bytes") and its VRAM use; the stats
@@ -717,6 +726,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
+| `gpu/src/repeat.rs` unit test | On WARP the same picture twice is a repeat, one changed pixel on the grid is not, and a new size starts over. |
 | `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |

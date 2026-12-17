@@ -38,6 +38,7 @@ mod motion;
 mod network;
 mod present;
 mod probe;
+mod repeat;
 #[cfg(test)]
 mod testutil;
 mod timing;
@@ -53,6 +54,7 @@ pub use framegen::{FrameGenMode, refresh_period};
 pub use network::Network;
 pub use present::Presenter;
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
+pub use repeat::RepeatCheck;
 pub use window::{OutputWindow, set_dpi_aware};
 
 /// Errors from Windows APIs (an HRESULT plus a message).
