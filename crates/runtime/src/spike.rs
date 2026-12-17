@@ -387,6 +387,9 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // Timestamped lines for unusual events: frame gaps, stalls, focus (#72).
     let mut watch = Watch::new(started);
     watch.title(Instant::now(), &args.window, target);
+    // A minimized game sends no frames (#96): hide the overlay meanwhile
+    // instead of showing its last frame frozen.
+    let mut game_minimized = false;
 
     loop {
         let pass_start = Instant::now();
@@ -401,7 +404,26 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             break;
         }
         watch.windows(Instant::now(), target);
-        if !slot {
+        if target.is_minimized() != game_minimized {
+            game_minimized = !game_minimized;
+            if !args.windowed {
+                window.set_visible(!game_minimized);
+            }
+            // Frames from before and after the gap must not be mixed.
+            presenter.forget_previous();
+            slot = false;
+            println!(
+                "[{:>8.3} s] game {}",
+                started.elapsed().as_secs_f64(),
+                match (game_minimized, args.windowed) {
+                    (true, false) => "minimized: overlay hidden until it is restored",
+                    (true, true) => "minimized: no frames until it is restored",
+                    (false, false) => "restored: overlay shown again",
+                    (false, true) => "restored",
+                }
+            );
+        }
+        if !slot && !game_minimized {
             let t = Instant::now();
             // A short timeout keeps the window responsive if nothing shows.
             slot = presenter.wait_for_slot(Duration::from_millis(50));
@@ -432,7 +454,11 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                 );
             }
         }
-        if slot && presenter.holding() {
+        if game_minimized {
+            // Nothing to show; the cursor lock let go above (the game is
+            // not focused). Keep the stats and the soak check running.
+            std::thread::sleep(Duration::from_millis(20));
+        } else if slot && presenter.holding() {
             // The real frame behind last refresh's generated one (#61).
             let t = Instant::now();
             if let Some(frame) = capture.frame() {
