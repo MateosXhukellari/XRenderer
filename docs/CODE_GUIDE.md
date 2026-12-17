@@ -422,6 +422,18 @@ Present, the upscale pass's GPU time and VRAM use (#15), and the added
 latency (below). Stop it with Ctrl+C or
 `--seconds`; hotkeys come with #17.
 
+**Console and log file** (`runtime/src/log.rs`, `gpu::QuickEditOff`, #98):
+`--log FILE` writes every line the runtime prints to FILE as well (UTF-8,
+flushed line by line), so the end summary and the `soak:` verdict survive
+Ctrl+C. Use it instead of `| Tee-Object`: PowerShell's Ctrl+C stops
+Tee-Object too, and the standard `println!` then panics on the closed pipe.
+The crate's `println!`/`eprintln!` are its own macros (main.rs) that call
+`log::line`, so call sites stay plain and a broken console never stops the
+loop. While running, the runtime turns the console's QuickEdit off: in
+QuickEdit a click starts a text selection, which pauses any program at its
+next printed line (the overlay froze that way on 2026-12-17); the old mode
+comes back on exit.
+
 **Event log** (`runtime/src/watch.rs`, #72): each line starts with the
 seconds since start (`[  12.345 s]`), and so does the stats line. Unusual
 events get their own line: a **frame gap** (no new game frame for 100 ms or
@@ -688,6 +700,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
+| `runtime/src/log.rs` unit tests | Lines go to the `--log` file as UTF-8 and can be read before it is closed; nothing more is written after `close`. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
