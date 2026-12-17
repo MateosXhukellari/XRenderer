@@ -10,7 +10,11 @@
 //!   frame reached us late.
 //! - **loop stall**: one pass of our own loop took long, split into its
 //!   steps. No stalls during a gap means XRender was waiting, not stuck.
-//! - **latency spike**: a frame went on screen long after the game's vblank.
+//! - **latency spike**: a frame went on screen long after the game's vblank,
+//!   split into where the time went (#97): capture -> our pickup, pickup ->
+//!   Present (upscaling, or a real frame held behind a generated one),
+//!   inside Present, Present -> on screen (GPU work and the display queue).
+//!   The end summary counts spikes by their biggest part.
 //! - **keyboard**: which window has the keyboard, whenever that changes.
 //! - **game window**: its size, minimized or visible state changed, or a
 //!   different window now has its title (the game re-created its window,
@@ -19,7 +23,7 @@
 use std::fmt::Arguments;
 use std::time::{Duration, Instant};
 
-use xrender_gpu::TargetWindow;
+use xrender_gpu::{ShownLatency, TargetWindow};
 
 /// Anything slower than this is logged: six refreshes at 60 Hz, well above
 /// normal jitter (the overlay adds 17-33 ms) and well below the 566 ms
@@ -51,6 +55,28 @@ pub struct Watch {
     window: Option<WindowState>,
     /// The window that had the game's title at the last check.
     titled: Option<TargetWindow>,
+    /// Latency spikes by their biggest part (see [`PARTS`]), and how many
+    /// of them were real frames held behind a generated one.
+    spikes: [u32; 4],
+    held_spikes: u32,
+}
+
+/// Names of [`ShownLatency`]'s parts, in [`parts`] order.
+pub const PARTS: [&str; 4] = [
+    "capture->pickup",
+    "pickup->Present",
+    "in Present",
+    "Present->screen",
+];
+
+fn parts(l: &ShownLatency) -> [Duration; 4] {
+    [l.pickup, l.before_present, l.in_present, l.to_screen]
+}
+
+/// Index of the biggest part (the first one on a tie).
+fn biggest(l: &ShownLatency) -> usize {
+    let p = parts(l);
+    (0..4).fold(0, |best, i| if p[i] > p[best] { i } else { best })
 }
 
 impl Watch {
@@ -61,6 +87,8 @@ impl Watch {
             keyboard: None,
             window: None,
             titled: None,
+            spikes: [0; 4],
+            held_spikes: 0,
         }
     }
 
@@ -108,12 +136,32 @@ impl Watch {
     }
 
     /// A presented frame reached the screen `added` after the game's vblank.
-    pub fn latency(&self, now: Instant, added: Duration) {
-        if added >= SLOW {
-            self.log(
-                now,
-                format_args!("latency spike: {} ms added", added.as_millis()),
-            );
+    pub fn latency(&mut self, now: Instant, l: &ShownLatency) {
+        if l.total < SLOW {
+            return;
+        }
+        self.spikes[biggest(l)] += 1;
+        self.held_spikes += u32::from(l.held);
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        self.log(
+            now,
+            format_args!(
+                "latency spike: {} ms added = capture->pickup {:.1} + pickup->Present {:.1} + in Present {:.1} + Present->screen {:.1} ms{}",
+                l.total.as_millis(),
+                ms(l.pickup),
+                ms(l.before_present),
+                ms(l.in_present),
+                ms(l.to_screen),
+                if l.held { " (real frame held behind a generated one)" } else { "" }
+            ),
+        );
+    }
+
+    /// For the end of the run: how many latency spikes, by biggest part.
+    pub fn spike_summary(&self) -> SpikeSummary {
+        SpikeSummary {
+            by_part: self.spikes,
+            held: self.held_spikes,
         }
     }
 
@@ -192,6 +240,27 @@ impl Watch {
     }
 }
 
+/// Latency spikes counted by their biggest part, printed at the end.
+pub struct SpikeSummary {
+    by_part: [u32; 4],
+    held: u32,
+}
+
+impl std::fmt::Display for SpikeSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let total: u32 = self.by_part.iter().sum();
+        write!(f, "latency spikes (>= {} ms): {total}", SLOW.as_millis())?;
+        if total > 0 {
+            f.write_str("; biggest part:")?;
+            for (name, n) in PARTS.iter().zip(self.by_part) {
+                write!(f, " {name} {n},")?;
+            }
+            write!(f, " held behind a generated frame: {}", self.held)?;
+        }
+        Ok(())
+    }
+}
+
 /// The time since the last frame, if it was at least [`SLOW`].
 fn slow_gap(last: Option<Instant>, now: Instant) -> Option<Duration> {
     let gap = now.saturating_duration_since(last?);
@@ -212,8 +281,48 @@ impl std::fmt::Display for Size {
 
 #[cfg(test)]
 mod tests {
-    use super::{SLOW, Size, slow_gap};
+    use super::{SLOW, Size, SpikeSummary, Watch, biggest, slow_gap};
     use std::time::{Duration, Instant};
+    use xrender_gpu::ShownLatency;
+
+    fn latency(parts: [u64; 4], held: bool) -> ShownLatency {
+        let d = Duration::from_millis;
+        ShownLatency {
+            total: d(parts.iter().sum()),
+            pickup: d(parts[0]),
+            before_present: d(parts[1]),
+            in_present: d(parts[2]),
+            to_screen: d(parts[3]),
+            held,
+        }
+    }
+
+    #[test]
+    fn spikes_are_counted_by_their_biggest_part() {
+        let t = Instant::now();
+        let mut w = Watch::new(t);
+        w.latency(t, &latency([10, 17, 1, 20], false)); // 48 ms: no spike
+        w.latency(t, &latency([10, 17, 1, 90], true)); // 118 ms, on screen
+        w.latency(t, &latency([80, 17, 1, 20], false)); // 118 ms, pickup
+        assert_eq!(w.spikes, [1, 0, 0, 1]);
+        assert_eq!(w.held_spikes, 1);
+        assert_eq!(biggest(&latency([5, 5, 5, 5], false)), 0);
+        let text = w.spike_summary().to_string();
+        assert!(
+            text.starts_with("latency spikes (>= 100 ms): 2; biggest part: capture->pickup 1,"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Present->screen 1, held behind a generated frame: 1"),
+            "{text}"
+        );
+        let none = SpikeSummary {
+            by_part: [0; 4],
+            held: 0,
+        }
+        .to_string();
+        assert_eq!(none, "latency spikes (>= 100 ms): 0");
+    }
 
     #[test]
     fn gaps() {
