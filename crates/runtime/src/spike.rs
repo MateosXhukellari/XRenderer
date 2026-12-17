@@ -6,9 +6,9 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use xrender_gpu::{
-    CursorLock, EdgeProbe, EdgeStats, Gpu, Network, OutputWindow, Presenter, SystemCursor,
-    TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period, scaled_position,
-    set_dpi_aware, stop_requested,
+    CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
+    SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period,
+    scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
@@ -17,7 +17,7 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -40,9 +40,11 @@ pub const USAGE: &str =
                    `python -m xrender_train.edges`
   --framegen       frame generation (#61): when the game runs well below
                    the monitor's refresh rate (e.g. capped at 30 fps on
-                   60 Hz), show a frame between every two game frames.
-                   Step 1: a plain 50/50 mix (ghosts on motion) to test
-                   the timing; costs one refresh of added latency
+                   60 Hz), show a frame between every two game frames,
+                   made by following the motion between them. Costs one
+                   refresh of added latency
+  --framegen-mix   frame generation with a plain 50/50 mix instead (ghosts
+                   on motion), to compare
   --soak           memory soak test (#20): exit with code 3 if RAM or VRAM
                    grew from the second minute to the last one. The
                    check is printed after any run of 3 minutes or more;
@@ -61,7 +63,8 @@ pub struct Args {
     pub border: bool,
     pub cursor: bool,
     pub probe: bool,
-    pub framegen: bool,
+    /// Frame generation (#61) and how in-between frames are made.
+    pub framegen: Option<FrameGenMode>,
     pub soak: bool,
     pub debug: bool,
 }
@@ -78,7 +81,7 @@ impl Args {
             border: true,
             cursor: true,
             probe: false,
-            framegen: false,
+            framegen: None,
             soak: false,
             debug: cfg!(debug_assertions),
         };
@@ -106,7 +109,8 @@ impl Args {
                 "--no-border" => args.border = false,
                 "--no-cursor" => args.cursor = false,
                 "--probe" => args.probe = true,
-                "--framegen" => args.framegen = true,
+                "--framegen" => args.framegen = Some(FrameGenMode::Motion),
+                "--framegen-mix" => args.framegen = Some(FrameGenMode::Mix),
                 "--soak" => args.soak = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
@@ -331,11 +335,16 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // Frame generation (#61): generate only while the game is well below
     // the monitor's refresh rate.
     let refresh = refresh_period();
-    if args.framegen {
-        presenter.set_framegen(&gpu, true)?;
+    if args.framegen.is_some() {
+        let motion = presenter.set_framegen(&gpu, args.framegen)?;
+        let how = if motion {
+            "frames follow the motion"
+        } else {
+            "50/50 mix (ghosts on motion)"
+        };
         match refresh {
             Some(r) => println!(
-                "frame generation: on when the game runs at {:.0} fps or less ({:.1} Hz monitor); step 1 = 50/50 mix",
+                "frame generation: on when the game runs at {:.0} fps or less ({:.1} Hz monitor); {how}",
                 1.0 / (1.5 * r.as_secs_f64()),
                 1.0 / r.as_secs_f64()
             ),
@@ -455,7 +464,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                         presenter.forget_previous();
                     }
                     let continuous = frame.captured().is_some_and(|c| cadence.push(c));
-                    let generate = args.framegen
+                    let generate = args.framegen.is_some()
                         && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
                     if generate != generating {
                         generating = generate;
@@ -535,7 +544,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                 stats.added,
                 Vram(vram),
                 Mb(ram),
-                FrameGen(args.framegen.then_some(stats)),
+                FrameGen(args.framegen.is_some().then_some(stats)),
             );
             total.merge(stats);
             seconds += 1;
@@ -548,7 +557,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         total.presented,
         capture.resizes()
     );
-    if args.framegen {
+    if args.framegen.is_some() {
         println!(
             "frame generation: {} game frames, {} generated ({} shown in all)",
             total.game, total.generated, total.presented
@@ -600,6 +609,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::{Args, scaled};
+    use xrender_gpu::FrameGenMode;
 
     fn parse(a: &[&str]) -> Result<Args, String> {
         Args::parse(a.iter().map(|s| s.to_string()))
@@ -617,7 +627,7 @@ mod tests {
         assert!(a.border);
         assert!(a.cursor);
         assert!(!a.probe);
-        assert!(!a.framegen);
+        assert!(a.framegen.is_none());
         assert!(!a.soak);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
@@ -655,7 +665,7 @@ mod tests {
                 border: false,
                 cursor: false,
                 probe: true,
-                framegen: true,
+                framegen: Some(FrameGenMode::Motion),
                 soak: true,
                 debug: false
             }

@@ -54,7 +54,7 @@ use windows::core::Interface;
 use crate::clock::ticks_to_100ns;
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::cursor::CursorDraw;
-use crate::framegen::FrameHistory;
+use crate::framegen::{FrameGenMode, FrameHistory};
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
 use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor};
@@ -263,17 +263,21 @@ impl Presenter {
         unsafe { WaitForSingleObject(self.waitable, ms) == WAIT_OBJECT_0 }
     }
 
-    /// Frame generation on or off (#61, `framegen.rs`): keeps the last two
-    /// upscaled frames (two output-sized textures, made when turned on), so
+    /// Frame generation on (`Some(mode)`) or off (#61, `framegen.rs`): keeps
+    /// the last two upscaled frames (two output-sized textures, made when
+    /// turned on, plus the motion search's buffers), so
     /// [`Presenter::present_generated`] can show a frame between them.
-    pub fn set_framegen(&mut self, gpu: &Gpu, on: bool) -> Result<()> {
-        self.history = if on {
-            Some(FrameHistory::new(gpu, (self.width, self.height))?)
-        } else {
-            None
+    /// Returns whether in-between frames follow the motion.
+    pub fn set_framegen(&mut self, gpu: &Gpu, mode: Option<FrameGenMode>) -> Result<bool> {
+        self.history = match mode {
+            Some(m) => Some(FrameHistory::new(gpu, (self.width, self.height), m)?),
+            None => None,
         };
         self.held = None;
-        Ok(())
+        Ok(self
+            .history
+            .as_ref()
+            .is_some_and(FrameHistory::follows_motion))
     }
 
     /// Whether a real frame is waiting for [`Presenter::present_held`].
@@ -328,7 +332,7 @@ impl Presenter {
         h.push();
         let generated = h.has_pair();
         if generated {
-            h.blend(gpu, &self.output, 0.5);
+            h.middle(gpu, &self.output);
         } else {
             h.copy_latest(gpu, &self.back);
         }

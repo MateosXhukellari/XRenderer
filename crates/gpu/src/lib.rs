@@ -34,6 +34,7 @@ mod compare;
 mod cursor;
 mod device;
 mod framegen;
+mod motion;
 mod network;
 mod present;
 mod probe;
@@ -48,7 +49,7 @@ pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };
 pub use device::{Gpu, process_memory};
-pub use framegen::refresh_period;
+pub use framegen::{FrameGenMode, refresh_period};
 pub use network::Network;
 pub use present::Presenter;
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};

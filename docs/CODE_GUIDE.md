@@ -582,6 +582,36 @@ The pieces, all in `crates/gpu`:
   line adds game fps and the share of generated frames. Tests: the mix and
   copy on WARP, and the cadence/decision logic (plain Rust).
 
+- **Frame generation, step 3: frames that follow the motion** (`motion.rs`,
+  `shaders/fg_*.hlsl`, #61): `--framegen` now makes the in-between frame
+  from the motion between the two frames; `--framegen-mix` keeps step 1's
+  50/50 mix to compare. It is the `global_full` prototype of section 3.15
+  (`framegen.py`, measured there: +3.8 dB over plain block matching, +14 dB
+  on fast pans) ported to compute shaders with the same settings:
+  grey copies at full size and 1/2..1/16 (`fg_luma`, `fg_down`; made once
+  per frame and kept while it is in the history); one camera motion scored
+  by the whole image on 1/16 (radius 6 = 96 px at full size) and refined on
+  1/8 and 1/4 (`fg_global` sums one candidate per group, `fg_pick` keeps the
+  lowest); symmetric block matching per 8x8 block (`fg_search`) at 1/4 size
+  +-8 plus +-2 around the camera guess, then +-1 at 1/2 and full size, then
+  quarter-pixel steps with a parabola, each level followed by a 3x3 vector
+  median (`fg_median`); then `fg_warp` mixes frame 0 at p - v and frame 1
+  at p + v, so there are no holes. Below 128x128 px it falls back to the
+  mix. The search spreads (candidate, block row) pairs over the group's 64
+  threads, and reads pixels directly for whole-pixel motions; `[loop]`
+  keeps FXC from unrolling. GPU time on the 1660 Ti (`cargo test -p
+  xrender-gpu --release bench_motion -- --ignored --nocapture`): **1.46 ms
+  at 1280x720, 3.1 ms at 1920x1080** (median; grey copies 0.15, camera
+  0.13, 1/4 search 1.1, 1/2 0.15, full 0.55, quarter steps 1.0 ms at
+  1080p). One search shader sized for all levels took 7.7 ms: its 11 KB of
+  shared memory per group let few groups run at once, so the +-1 and
+  quarter-step levels use a variant with room for 5x5 candidates only
+  (`fg_search_narrow`, vs `fg_search_wide` for 1/4 size).
+  Tests on WARP: a 120 x 32 px pan (past the 1/4-size window, so only the
+  camera guess finds it) gives the right vectors on 95% of inner blocks and
+  a middle frame over 40 dB and 15 dB above the mix; still frames give zero
+  vectors.
+
 - **Memory soak check** (`runtime/src/soak.rs`, `gpu::process_memory`,
   #20): once a second the runtime reads its private RAM
   (`GetProcessMemoryInfo`, "private bytes") and its VRAM use; the stats
@@ -687,6 +717,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
+| `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
