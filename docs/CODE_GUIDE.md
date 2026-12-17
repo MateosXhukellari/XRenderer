@@ -448,6 +448,18 @@ per run. The log says `game away (...)`, `game back`, `capture restarted`
 and `first frame ... overlay shown`. `--windowed` is a normal window, so
 only minimizing counts there, and it stays visible.
 
+**Console and log file** (`runtime/src/log.rs`, `gpu::QuickEditOff`, #98):
+`--log FILE` writes every line the runtime prints to FILE as well (UTF-8,
+flushed line by line), so the end summary and the `soak:` verdict survive
+Ctrl+C. Use it instead of `| Tee-Object`: PowerShell's Ctrl+C stops
+Tee-Object too, and the standard `println!` then panics on the closed pipe.
+The crate's `println!`/`eprintln!` are its own macros (main.rs) that call
+`log::line`, so call sites stay plain and a broken console never stops the
+loop. While running, the runtime turns the console's QuickEdit off: in
+QuickEdit a click starts a text selection, which pauses any program at its
+next printed line (the overlay froze that way on 2026-12-17); the old mode
+comes back on exit.
+
 **Event log** (`runtime/src/watch.rs`, #72): each line starts with the
 seconds since start (`[  12.345 s]`), and so does the stats line. Unusual
 events get their own line: a **frame gap** (no new game frame for 100 ms or
@@ -921,6 +933,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `gpu/src/remote.rs` unit tests | A stop signal reaches the listener by name, there is nothing to stop before it listens, and listed window titles are unique and not empty. |
 | `apps/gui` unit tests | Settings become the right runtime arguments (and old settings files load), real stats lines parse, and the log reader follows a growing file, a cut line and a new run. |
+| `runtime/src/log.rs` unit tests | Lines go to the `--log` file as UTF-8 and can be read before it is closed; nothing more is written after `close`. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
