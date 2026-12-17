@@ -77,6 +77,20 @@ def test_motion_search_follows_a_pan_that_blend_ghosts():
     assert torch.allclose(centre[1].median(), torch.tensor(-8.0), atol=0.3)
 
 
+def test_camera_guess_follows_a_pan_past_the_block_radius():
+    # Half-motion (60, 15) px = 15 px on the 1/4 copy, past block radius 8.
+    base = smooth_noise(768, seed=2)
+    f0, mid, f1 = fg.make_sequence(base, "pan_fast", 640).unsqueeze(1)
+    (g,) = fg.estimate_global(fg.luma(f0), fg.luma(f1))
+    assert torch.allclose(g, torch.tensor([60.0, 16.0]), atol=4.0), g
+    local = psnr(fg.interpolate(f0, f1, "block_full"), mid, border=fg.BORDER)
+    camera = psnr(fg.interpolate(f0, f1, "global_full"), mid, border=fg.BORDER)
+    assert camera > local + 5, (camera, local)
+    # Too small for the camera search: no guess, same as block_full.
+    small = fg.make_sequence(base, "pan_fast", 256)
+    assert fg.estimate_global(fg.luma(small[:1]), fg.luma(small[2:])) == []
+
+
 def test_median_removes_a_lone_wrong_vector():
     v = torch.zeros(2, 5, 5)
     v[:, 2, 2] = 30.0
@@ -100,6 +114,7 @@ def test_cost_counts_blocks_times_candidates():
     # 1/4 of 1920x1080 in 8x8 blocks: 60 x 33 blocks, 17 x 17 candidates.
     assert fg.cost("block", (1080, 1920)) == 60 * 33 * 289
     assert fg.cost("block_full", (1080, 1920)) > fg.cost("block", (1080, 1920))
+    assert fg.cost("global_full", (1080, 1920)) > fg.cost("block_full", (1080, 1920))
 
 
 def test_cli_prints_a_table(tmp_path, capsys):

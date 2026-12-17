@@ -355,6 +355,19 @@ textures from matching one tile away. First numbers (1024 px, 2 photos +
 pans (120 px) are out of every method's reach so far, and coarse 1/8-1/16
 copies of fine detail are too flat to match.
 
+`global_full` adds a **camera-motion guess** (`estimate_global`): one
+half-motion for the whole frame, the minimum of the whole-frame mean
+difference over a radius-6 search on the 1/16 copy (up to 192 px of full
+motion), refined +-1 on 1/8 and 1/4. Every pixel votes, so a flat-looking
+coarse copy still gives a clear minimum where one 8x8 block would not. Each
+first-level block also searches +-2 around that guess and keeps whichever
+window matched better. 1024 px, 8 photos + 8 shapes: moving mean
+`block_full` 38.52 -> `global_full` 42.35 dB, `pan_fast` 22.04 -> 36.01,
+`pan_medium` 77.1 -> 88.7, `hud` 31.3 -> 30.3, `zoom` 32.7 -> 32.2, for
++5% SAD. Dead ends: 3 or 5 guesses (separate minima) or a 10-25% margin
+before a block takes the camera window all scored lower; a flat block finds
+an equally good wrong match in any extra window.
+
 ## 4. Model packs in Rust (`crates/pack`)
 
 ### 4.1 `xrender_pack::Pack`

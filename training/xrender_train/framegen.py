@@ -31,6 +31,11 @@ Methods:
   motions are small on a small copy).
 - `pyr16_full`: starting on a 1/16-size copy. On fine detail that copy is
   nearly flat, so expect it to guess wrong.
+- `global_full`: `block_full` plus a few camera-motion guesses for the whole
+  frame (`estimate_global`: every pixel votes, on 1/16 then 1/8 and 1/4
+  copies). Each first-level block also searches a small window around each
+  guess and keeps whichever window matches best, so a fast camera pan is
+  followed while objects that move on their own still get their own vector.
 
 Graphics note: "symmetric" means the motion is searched from the middle
 frame's point of view, half forwards into frame 1 and half backwards into
@@ -56,7 +61,7 @@ from .metrics import psnr
 # The motions, in output pixels between frame 0 and frame 1 (1080p-sized
 # frames; a 30 fps camera turn in a game moves about 50-150 px a frame).
 CASES = ("static", "pan_slow", "pan_medium", "pan_fast", "rotate", "zoom", "object", "hud")
-METHODS = ("repeat", "blend", "block", "block_full", "pyr8_full", "pyr16_full")
+METHODS = ("repeat", "blend", "block", "block_full", "pyr8_full", "pyr16_full", "global_full")
 BORDER = 32  # pixels left out of PSNR at each side: content enters there
 
 
@@ -208,13 +213,30 @@ SEARCHES = {
     "pyr16_full": [Search(16, 4), Search(8, 1), Search(4, 1)] + _FINE,
 }
 # Methods whose last level adds the sub-pixel parabola step.
-SUBPIXEL = {"block_full", "pyr8_full", "pyr16_full"}
+SUBPIXEL = {"block_full", "pyr8_full", "pyr16_full", "global_full"}
+# Methods that add the camera-motion window to their first level.
+GLOBAL = {"global_full": "block_full"}
+# Camera-motion search: radius on the 1/16 copy (6 -> half-motion up to
+# 96 px, so a 192 px full motion), then +-1 on the 1/8 and 1/4 copies.
+GLOBAL_RADIUS = 6
+# Window around the camera guess for each first-level block, in its pixels.
+GLOBAL_WINDOW = 2
+# Tie-break only: a whole-frame mean is not fooled by flat blocks the way
+# one 8x8 block is, and on the 1/16 copy one step is 16 px of motion.
+GLOBAL_REL_PENALTY = 0.005
+# How many camera guesses (separate minima) each first-level block tries a
+# window around. Measured 2026-12-17, 4+4 bases: 1 -> moving mean 39.97 dB,
+# 3 -> 39.26, 5 -> 39.18: with more windows, flat blocks find an equally
+# good wrong match far away. Requiring a camera window to beat the local one
+# by 10% or 25% was worse too (39.63, 39.30).
+GLOBAL_CANDIDATES = 1
 
 
-def _search_level(a: torch.Tensor, b: torch.Tensor, init: torch.Tensor, radius: int, subpixel: bool, step: float = 1.0) -> torch.Tensor:
+def _search_level(a: torch.Tensor, b: torch.Tensor, init: torch.Tensor, radius: int, subpixel: bool, step: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
     """Symmetric search on luma `a`, `b` (1, 1, h, w): per BLOCK x BLOCK
     block, the half-motion v (2, hb, wb) in this level's pixels that
-    minimises SAD(a(p - v), b(p + v)), searched within `radius` of `init`."""
+    minimises SAD(a(p - v), b(p + v)), searched within `radius` of `init`.
+    Returns (v, its penalised cost (hb, wb)); no median yet."""
     _, _, h, w = a.shape
     hb, wb = h // BLOCK, w // BLOCK
     grid = _pixel_grid(h, w, a.device).unsqueeze(0)
@@ -249,9 +271,7 @@ def _search_level(a: torch.Tensor, b: torch.Tensor, init: torch.Tensor, radius: 
         ox = torch.where((bx > 0) & (bx < k - 1), ox, torch.zeros_like(ox))
         oy = torch.where((by > 0) & (by < k - 1), oy, torch.zeros_like(oy))
         v = v + step * torch.stack([ox, oy])
-    if MEDIAN:
-        v = median3(v)
-    return v
+    return v, flat.gather(0, best.unsqueeze(0))[0]
 
 
 def median3(v: torch.Tensor) -> torch.Tensor:
@@ -262,10 +282,61 @@ def median3(v: torch.Tensor) -> torch.Tensor:
     return patches.median(1).values
 
 
-def estimate_motion(f0: torch.Tensor, f1: torch.Tensor, searches: list[Search], subpixel: bool = False) -> torch.Tensor:
+def _frame_cost(a: torch.Tensor, b: torch.Tensor, v: torch.Tensor, margin: int) -> torch.Tensor:
+    """Mean |a(p - v) - b(p + v)| over the frame less `margin` at each side."""
+    h, w = a.shape[-2:]
+    grid = _pixel_grid(h, w, a.device).unsqueeze(0)
+    diff = (sample(a, grid - v) - sample(b, grid + v)).abs()
+    return diff[..., margin : h - margin, margin : w - margin].mean()
+
+
+def estimate_global(a0: torch.Tensor, a1: torch.Tensor, count: int | None = None) -> list[torch.Tensor]:
+    """Up to `count` camera half-motion guesses (2,) in full-size pixels for
+    luma frames (1, 1, H, W), best first. Whole-frame cost
+    mean |a0(p - v) - a1(p + v)| (less a margin where content enters) for
+    every v within GLOBAL_RADIUS on the 1/16 copy; its separate local minima
+    are each refined by +-1 on the 1/8 and 1/4 copies. Several, because one
+    frame can hold two big motions (camera and a fixed HUD, camera and a
+    large object) and a repeating texture has several equally good ones.
+    A few hundred whole-frame sums in all, not one search per block.
+    Frames too small to keep pixels inside the margin on the 1/16 copy
+    (under about 640 px) get no guesses."""
+    count = count or GLOBAL_CANDIDATES
+    r = GLOBAL_RADIUS
+    k = 2 * r + 1
+    a, b = F.avg_pool2d(a0, 16), F.avg_pool2d(a1, 16)
+    if min(a.shape[-2:]) <= 4 * (r + 2):
+        return []
+    costs = torch.empty(k, k, device=a0.device)
+    for iy in range(k):
+        for ix in range(k):
+            v = torch.tensor([ix - r, iy - r], device=a0.device, dtype=torch.float32)
+            costs[iy, ix] = _frame_cost(a, b, v, r + 2) * (1 + GLOBAL_REL_PENALTY * (abs(ix - r) + abs(iy - r)))
+    # Local minima: no lower cost among the 8 neighbours.
+    padded = F.pad(costs.view(1, 1, k, k), (1, 1, 1, 1), value=float("inf"))
+    lowest = -F.max_pool2d(-padded, 3, stride=1)[0, 0]
+    minima = [(costs[y, x].item(), x, y) for y in range(k) for x in range(k) if costs[y, x] <= lowest[y, x]]
+    minima.sort()
+    out = []
+    for _, x, y in minima[:count]:
+        g = torch.tensor([x - r, y - r], device=a0.device, dtype=torch.float32)
+        for factor in (8, 4):
+            g = g * 2
+            a, b = F.avg_pool2d(a0, factor), F.avg_pool2d(a1, factor)
+            m = r * 16 // factor + 2
+            tries = [g + torch.tensor([dx, dy], device=a0.device, dtype=torch.float32) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+            g = min(tries, key=lambda v: _frame_cost(a, b, v, m).item())
+        out.append(g * 4)
+    return out
+
+
+def estimate_motion(f0: torch.Tensor, f1: torch.Tensor, searches: list[Search], subpixel: bool = False, camera: bool = False) -> torch.Tensor:
     """Half-motion field (1, 2, H, W) in full-size pixels, coarse to fine
-    over `searches` (each finer level starts from the coarser answer)."""
+    over `searches` (each finer level starts from the coarser answer). With
+    `camera`, the first level also searches GLOBAL_WINDOW around each camera
+    guess and each block keeps the window that matched best."""
     a0, a1 = luma(f0), luma(f1)
+    guesses = estimate_global(a0, a1) if camera else []
     h, w = f0.shape[-2:]
     v = None
     prev = None
@@ -283,7 +354,15 @@ def estimate_motion(f0: torch.Tensor, f1: torch.Tensor, searches: list[Search], 
             if s.step >= 1:
                 init = init.round()
         last = i == len(searches) - 1
-        v = _search_level(a, b, init, s.radius, subpixel and last, s.step)
+        v, c = _search_level(a, b, init, s.radius, subpixel and last, s.step)
+        for g in guesses if i == 0 else []:
+            gi = (g / s.factor).round().view(2, 1, 1).expand(2, hb, wb)
+            gv, gc = _search_level(a, b, gi, GLOBAL_WINDOW, subpixel and last, s.step)
+            take = gc < c
+            v = torch.where(take.unsqueeze(0), gv, v)
+            c = torch.where(take, gc, c)
+        if MEDIAN:
+            v = median3(v)
         prev = s
     # Block vectors -> a smooth per-pixel field at full size.
     field = F.interpolate(v.unsqueeze(0), size=(h, w), mode="bilinear", align_corners=False)
@@ -296,8 +375,9 @@ def interpolate(f0: torch.Tensor, f1: torch.Tensor, method: str) -> torch.Tensor
         return f0.clone()
     if method == "blend":
         return 0.5 * (f0 + f1)
-    if method in SEARCHES:
-        v = estimate_motion(f0, f1, SEARCHES[method], subpixel=method in SUBPIXEL)
+    if method in SEARCHES or method in GLOBAL:
+        searches = SEARCHES[GLOBAL.get(method, method)]
+        v = estimate_motion(f0, f1, searches, subpixel=method in SUBPIXEL, camera=method in GLOBAL)
         return 0.5 * (warp(f0, -v) + warp(f1, v))
     raise ValueError(f"unknown method {method!r}; known: {', '.join(METHODS)}")
 
@@ -307,9 +387,15 @@ def cost(method: str, size: tuple[int, int]) -> int:
     if method in ("repeat", "blend"):
         return 0
     total = 0
-    for s in SEARCHES[method]:
+    for i, s in enumerate(SEARCHES[GLOBAL.get(method, method)]):
         blocks = (size[0] // s.factor // BLOCK) * (size[1] // s.factor // BLOCK)
         total += blocks * (2 * s.radius + 1) ** 2
+        if method in GLOBAL and i == 0:
+            total += GLOBAL_CANDIDATES * blocks * (2 * GLOBAL_WINDOW + 1) ** 2
+    if method in GLOBAL:
+        # The camera search, counted in 8x8-block equivalents of its sums.
+        for factor, tries in ((16, (2 * GLOBAL_RADIUS + 1) ** 2), (8, 9 * GLOBAL_CANDIDATES), (4, 9 * GLOBAL_CANDIDATES)):
+            total += (size[0] // factor // BLOCK) * (size[1] // factor // BLOCK) * tries
     return total
 
 
