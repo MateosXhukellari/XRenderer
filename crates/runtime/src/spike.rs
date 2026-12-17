@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
-    SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory, refresh_period,
-    scaled_position, set_dpi_aware, stop_requested,
+    RepeatCheck, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory,
+    refresh_period, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
@@ -215,6 +215,11 @@ struct Stats {
     game: u32,
     /// Presents that were generated frames (#61).
     generated: u32,
+    /// Captured frames skipped because they repeated the previous picture
+    /// (games that hand Windows each frame twice; frame generation only).
+    repeats: u32,
+    /// CPU wait for the repeat check's answer from the GPU.
+    repeat_wait: Timing,
     /// CPU time of upscale + Present. Both only queue GPU work, so this is
     /// not GPU cost; `upscale_gpu` is.
     present_cpu: Timing,
@@ -230,13 +235,15 @@ impl Stats {
         self.presented += other.presented;
         self.game += other.game;
         self.generated += other.generated;
+        self.repeats += other.repeats;
+        self.repeat_wait.merge(other.repeat_wait);
         self.present_cpu.merge(other.present_cpu);
         self.upscale_gpu.merge(other.upscale_gpu);
         self.added.merge(other.added);
     }
 }
 
-/// " | game N fps, generated M%" for the stats line with --framegen, or
+/// " | game N fps, generated M%, repeats R" for the stats line with --framegen, or
 /// nothing without it.
 struct FrameGen(Option<Stats>);
 
@@ -248,7 +255,11 @@ impl std::fmt::Display for FrameGen {
         } else {
             100.0 * f64::from(s.generated) / f64::from(s.presented)
         };
-        write!(f, " | game {} fps, generated {share:.0}%", s.game)
+        write!(
+            f,
+            " | game {} fps, generated {share:.0}%, repeats {} (check {})",
+            s.game, s.repeats, s.repeat_wait
+        )
     }
 }
 
@@ -354,6 +365,10 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     let mut cadence = Cadence::new();
     let mut soak = Soak::new();
     let mut generating = false;
+    let mut repeats = match args.framegen {
+        Some(_) => Some(RepeatCheck::new(&gpu)?),
+        None => None,
+    };
     // Overlay: keep the cursor in the game and draw it scaled (#85).
     let mut cursor_lock = (args.cursor && !args.windowed).then(CursorLock::new);
     if let Some(lock) = &cursor_lock {
@@ -456,12 +471,24 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             let latest = capture.latest_frame()?;
             pass.capture = t.elapsed();
             match latest {
-                Some(frame) => {
+                Some(frame) => 'frame: {
                     watch.frame(Instant::now(), frame.age_ms());
                     if (frame.width, frame.height) != size {
                         size = (frame.width, frame.height);
                         println!("resized: {}x{}", size.0, size.1);
                         presenter.forget_previous();
+                    }
+                    // A repeat of the last picture is not a game frame:
+                    // skip it, or a game sending each frame twice looks
+                    // like 60 fps and frame generation never runs.
+                    if let Some(check) = &mut repeats {
+                        let same = check.is_repeat(&gpu, frame)?;
+                        stats.repeat_wait.add(check.wait());
+                        if same {
+                            stats.repeats += 1;
+                            // Keep the slot: the next new frame uses it.
+                            break 'frame;
+                        }
                     }
                     let continuous = frame.captured().is_some_and(|c| cadence.push(c));
                     let generate = args.framegen.is_some()
@@ -559,8 +586,8 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     );
     if args.framegen.is_some() {
         println!(
-            "frame generation: {} game frames, {} generated ({} shown in all)",
-            total.game, total.generated, total.presented
+            "frame generation: {} game frames, {} generated ({} shown in all), {} repeated captures skipped (check wait {})",
+            total.game, total.generated, total.presented, total.repeats, total.repeat_wait
         );
     }
     println!(
