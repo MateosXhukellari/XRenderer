@@ -12,9 +12,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, IDC_ARROW, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE,
     PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    SetWindowDisplayAffinity, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -73,8 +74,10 @@ impl OutputWindow {
     /// monitor the game is on, always on top, and **click-through**: mouse
     /// and keyboard go to the game underneath, and our window never takes
     /// focus. Closing it is done from the console (Ctrl+C) for now; hotkeys
-    /// come with #17.
-    pub fn overlay(title: &str, over: TargetWindow) -> Result<Self> {
+    /// come with #17. With `hidden_from_capture` it is left out of screen
+    /// captures from before it first shows (see
+    /// [`OutputWindow::exclude_from_capture`]).
+    pub fn overlay(title: &str, over: TargetWindow, hidden_from_capture: bool) -> Result<Self> {
         // SAFETY: MonitorFromWindow accepts any handle; NEAREST always
         // returns a monitor.
         let monitor = unsafe { MonitorFromWindow(over.0, MONITOR_DEFAULTTONEAREST) };
@@ -99,12 +102,26 @@ impl OutputWindow {
                 bottom: m.bottom - m.top,
             },
         )?;
-        show_opaque(hwnd)?;
-        Ok(Self {
+        let window = Self {
             hwnd,
             width: (m.right - m.left).max(0) as u32,
             height: (m.bottom - m.top).max(0) as u32,
-        })
+        };
+        if hidden_from_capture && !window.exclude_from_capture() {
+            return Err(windows::core::Error::from_thread());
+        }
+        show_opaque(hwnd)?;
+        Ok(window)
+    }
+
+    /// Asks Windows to leave this window out of screen captures (Desktop
+    /// Duplication, screenshots, recordings) while still showing it on the
+    /// monitor, so screen capture (#102) sees the game under the overlay
+    /// and not our own output. Needs Windows 10 2004 or newer; false if
+    /// refused.
+    pub fn exclude_from_capture(&self) -> bool {
+        // SAFETY: our own live window handle.
+        unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok()
     }
 
     /// The client area size in pixels, as created.
