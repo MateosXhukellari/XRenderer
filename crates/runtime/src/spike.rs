@@ -416,6 +416,9 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // take the newest captured frame and present it. Waiting first means the
     // frame we pick is as fresh as possible when it goes on screen.
     let mut slot = false;
+    // A pulled frame newer than the last one shown, with its WGC timestamp.
+    // With the repeat check, set only once its answer says "new".
+    let mut fresh: Option<Option<i64>> = None;
     // Timestamped lines for unusual events: frame gaps, stalls, focus (#72).
     let mut watch = Watch::new(started);
     watch.title(Instant::now(), &args.window, target);
@@ -436,7 +439,14 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         if !slot {
             let t = Instant::now();
             // A short timeout keeps the window responsive if nothing shows.
-            slot = presenter.wait_for_slot(Duration::from_millis(50));
+            // With the repeat check, an arriving frame wakes the loop too,
+            // so its check runs on the GPU before the slot opens.
+            let wait = Duration::from_millis(50);
+            slot = if repeats.is_some() && !presenter.holding() {
+                presenter.wait_for_slot_or_frame(&capture, wait)
+            } else {
+                presenter.wait_for_slot(wait)
+            };
             pass.wait = t.elapsed();
         }
         if let Some(lock) = &mut cursor_lock {
@@ -464,6 +474,39 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                 );
             }
         }
+        // With the repeat check, frames are pulled (and their check
+        // submitted) as they arrive; otherwise only when a slot is free.
+        // Not while holding: the held frame is the one in `capture`.
+        if !presenter.holding() && (slot || repeats.is_some()) {
+            let t = Instant::now();
+            let latest = capture.latest_frame()?;
+            pass.capture = t.elapsed();
+            if let Some(frame) = latest {
+                match &mut repeats {
+                    Some(check) => check.submit(&gpu, frame)?,
+                    None => fresh = Some(frame.captured()),
+                }
+            }
+        }
+        if let Some(check) = &mut repeats {
+            // A repeat of the last picture is not a game frame: skip it, or
+            // a game sending each frame twice looks like 60 fps and frame
+            // generation never runs. Take the answers the GPU has; when a
+            // frame is about to be shown, wait for all of them.
+            let block = slot && !presenter.holding();
+            while let Some(c) = check.next(&gpu, block)? {
+                if c.repeat {
+                    // The picture in `capture` is unchanged, so a new frame
+                    // pulled before it is still the one to show.
+                    stats.repeats += 1;
+                } else {
+                    fresh = Some(c.captured);
+                }
+            }
+            if block {
+                stats.repeat_wait.add(check.take_wait());
+            }
+        }
         if slot && presenter.holding() {
             // The real frame behind last refresh's generated one (#61).
             let t = Instant::now();
@@ -475,28 +518,17 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             stats.present_cpu.add(pass.present);
             slot = false;
         } else if slot {
-            let t = Instant::now();
-            let latest = capture.latest_frame()?;
-            pass.capture = t.elapsed();
-            match latest {
-                Some(frame) => 'frame: {
+            match fresh.take() {
+                Some(captured) => {
+                    // A repeat pulled after the new frame replaced it in
+                    // `capture`: same picture, so give it back its time.
+                    capture.restamp(captured);
+                    let frame = capture.frame().expect("a frame was pulled");
                     watch.frame(Instant::now(), frame.age_ms());
                     if (frame.width, frame.height) != size {
                         size = (frame.width, frame.height);
                         println!("resized: {}x{}", size.0, size.1);
                         presenter.forget_previous();
-                    }
-                    // A repeat of the last picture is not a game frame:
-                    // skip it, or a game sending each frame twice looks
-                    // like 60 fps and frame generation never runs.
-                    if let Some(check) = &mut repeats {
-                        let same = check.is_repeat(&gpu, frame)?;
-                        stats.repeat_wait.add(check.wait());
-                        if same {
-                            stats.repeats += 1;
-                            // Keep the slot: the next new frame uses it.
-                            break 'frame;
-                        }
                     }
                     let continuous = frame.captured().is_some_and(|c| cadence.push(c));
                     let generate = args.framegen.is_some()
@@ -539,8 +571,11 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                     stats.game += 1;
                     slot = false;
                 }
-                // Nothing new (a static window sends no frames). Don't spin.
-                None => std::thread::sleep(Duration::from_millis(1)),
+                // Nothing new (a static window sends no frames): keep the
+                // slot and sleep until a frame comes, instead of spinning.
+                None => {
+                    capture.wait_for_frame(Duration::from_millis(50));
+                }
             }
         }
         if let Some(d) = presenter.displayed_latency() {
