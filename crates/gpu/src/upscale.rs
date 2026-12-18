@@ -118,6 +118,46 @@ mod tests {
     use crate::Gpu;
     use crate::testutil::{read_rgba, rgba_texture, src_texture};
 
+    /// GPU time of the bicubic pass for the sizes frame generation runs
+    /// at, after a warm-up. `cargo test -p xrender-gpu --release
+    /// bench_bicubic -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn bench_bicubic() {
+        use crate::timing::GpuTimer;
+        let gpu = Gpu::new(false).unwrap();
+        for (input, output) in [((1920, 1080), (1920, 1080)), ((960, 540), (1920, 1080))] {
+            let px = vec![128u8; (input.0 * input.1 * 4) as usize];
+            let (_src, view) = src_texture(&gpu, input.0, input.1, &px);
+            let (_out, uav) = rgba_texture(&gpu, output.0, output.1);
+            let up = Upscaler::new(&gpu).unwrap();
+            let mut timer = GpuTimer::new(&gpu.device).unwrap();
+            let mut times = Vec::new();
+            let start = std::time::Instant::now();
+            while times.len() < 200 {
+                timer.begin(&gpu.context);
+                up.run(&gpu, &view, input, &uav, output);
+                timer.end(&gpu.context);
+                // SAFETY: plain call on our live context.
+                unsafe { gpu.context.Flush() };
+                let t = loop {
+                    if let Some(t) = timer.poll(&gpu.context) {
+                        break t;
+                    }
+                    std::thread::yield_now();
+                };
+                if start.elapsed().as_secs() >= 2 {
+                    times.push(t.as_secs_f64() * 1000.0);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "bicubic {input:?} -> {output:?}: median {:.2} ms",
+                times[times.len() / 2]
+            );
+        }
+    }
+
     #[test]
     fn params_layout() {
         assert_eq!(size_of::<Params>(), 32);

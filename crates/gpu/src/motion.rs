@@ -5,7 +5,9 @@
 //! `training/xrender_train/framegen.py` (PR #93), on the GPU:
 //!
 //! 1. Grey (luma) copies of both frames, at full size and halved four times
-//!    (`fg_luma`, `fg_down`). Each frame's copies are made once, when it is
+//!    (`fg_luma`, `fg_down`). Outputs 1600 px wide or more are searched at
+//!    half size (the grey copy averages 2x2 pixels; vectors are doubled for
+//!    the warp): 1920x1080 cost 3.13 ms at full size (#112). Each frame's copies are made once, when it is
 //!    first used, and kept while it stays in the history.
 //! 2. One camera motion for the whole frame (`fg_global` + `fg_pick`): on
 //!    the 1/16 copy every candidate within 6 pixels (96 px at full size) is
@@ -76,6 +78,8 @@ const FLAG_SUBPIXEL: u32 = 8;
 
 /// The smallest output this works at: every level at least one block.
 pub(crate) const MIN_SIDE: u32 = BLOCK << (LEVELS - 1);
+/// Outputs at least this wide are searched at half size (#112).
+const HALF_SEARCH_FROM: u32 = 1600;
 
 /// `cbuffer Params` in fg_common.hlsli: four 16-byte rows.
 #[repr(C)]
@@ -216,6 +220,11 @@ fn level_sizes(size: (u32, u32)) -> [(u32, u32); LEVELS] {
 /// module docs). Two frames' grey copies are kept, matching the history's
 /// two slots.
 pub(crate) struct Motion {
+    /// The output (frames and in-between frame) size.
+    out_size: (u32, u32),
+    /// Output pixels per search pixel: 1, or 2 for big outputs.
+    factor: u32,
+    /// Search levels: the output / `factor`, halved four times.
     sizes: [(u32, u32); LEVELS],
     /// Grey copies per history slot, per level.
     luma: [[Image; LEVELS]; 2],
@@ -235,12 +244,20 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
-    /// None if `size` is too small for the five levels.
+    /// None if `size` is too small for the five levels. Outputs from
+    /// [`HALF_SEARCH_FROM`] px wide are searched at half size.
     pub(crate) fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Option<Self>> {
-        if size.0 < MIN_SIDE || size.1 < MIN_SIDE {
+        let factor = if size.0 >= HALF_SEARCH_FROM { 2 } else { 1 };
+        Self::with_factor(gpu, size, factor)
+    }
+
+    /// As [`Motion::new`], searching at `size / factor` (1 or 2).
+    pub(crate) fn with_factor(gpu: &Gpu, size: (u32, u32), factor: u32) -> Result<Option<Self>> {
+        let search = (size.0 / factor, size.1 / factor);
+        if search.0 < MIN_SIDE || search.1 < MIN_SIDE {
             return Ok(None);
         }
-        let sizes = level_sizes(size);
+        let sizes = level_sizes(search);
         let luma_set = || -> Result<[Image; LEVELS]> {
             Ok([
                 Image::new(gpu, sizes[0], DXGI_FORMAT_R32_FLOAT)?,
@@ -285,6 +302,8 @@ impl Motion {
             gpu.device.CreateSamplerState(&sdesc, Some(&mut sampler))?;
         }
         Ok(Some(Self {
+            out_size: size,
+            factor,
             sizes,
             luma: [luma_set()?, luma_set()?],
             luma_valid: [false; 2],
@@ -381,9 +400,11 @@ impl Motion {
         };
         self.search(gpu, level(0), Some(2), 2, fine);
         // The middle frame.
+        let out = self.out_size;
         let warp = Params {
-            size: s[0].into(),
+            size: out.into(),
             blocks: blocks(s[0]).into(),
+            mul: self.factor as i32,
             ..Default::default()
         };
         self.dispatch(
@@ -396,7 +417,7 @@ impl Motion {
                 Some(self.vec[2].srv.clone()),
             ],
             &self.uav(dst),
-            (s[0].0.div_ceil(GROUP), s[0].1.div_ceil(GROUP)),
+            (out.0.div_ceil(GROUP), out.1.div_ceil(GROUP)),
         );
     }
 
@@ -412,7 +433,10 @@ impl Motion {
         self.dispatch(
             gpu,
             &self.shaders.luma,
-            p(s[0]),
+            Params {
+                mul: self.factor as i32,
+                ..p(s[0])
+            },
             &[Some(rgba.clone())],
             &self.uav(&l[0].uav),
             groups(s[0]),
@@ -760,6 +784,37 @@ mod tests {
                 times[times.len() * 95 / 100]
             );
         }
+    }
+
+    /// The half-size search (#112): the same pan at twice the size,
+    /// searched at half size, still lands the in-between frame (WARP).
+    #[test]
+    fn half_size_search_follows_a_pan() {
+        let gpu = Gpu::warp().unwrap();
+        let (w, h) = (1280u32, 1280u32);
+        let half = (120, 32);
+        let f0 = frame(w, h, (0, 0));
+        let mid = frame(w, h, half);
+        let f1 = frame(w, h, (2 * half.0, 2 * half.1));
+        let (_t0, s0) = rgba_src(&gpu, w, h, &f0);
+        let (_t1, s1) = rgba_src(&gpu, w, h, &f1);
+        let mut m = Motion::with_factor(&gpu, (w, h), 2).unwrap().unwrap();
+        assert_eq!(m.sizes[0], (640, 640));
+        let (out, out_uav) = rgba_texture(&gpu, w, h);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        let got = read_rgba(&gpu, &out, w, h);
+        let q = psnr_inner(&got, &mid, w, h, 280);
+        assert!(q > 30.0, "half-size search: {q:.1} dB");
+    }
+
+    /// 1920 px wide outputs search at half size; 1280 at full.
+    #[test]
+    fn picks_the_search_size() {
+        let gpu = Gpu::warp().unwrap();
+        let big = Motion::new(&gpu, (1920, 1080)).unwrap().unwrap();
+        assert_eq!((big.factor, big.sizes[0]), (2, (960, 540)));
+        let small = Motion::new(&gpu, (1280, 720)).unwrap().unwrap();
+        assert_eq!((small.factor, small.sizes[0]), (1, (1280, 720)));
     }
 
     #[test]
