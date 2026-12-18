@@ -57,7 +57,7 @@ use crate::cursor::CursorDraw;
 use crate::framegen::{FrameGenMode, FrameHistory};
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
-use crate::{CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor, WindowCapture};
+use crate::{Capture, CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor};
 
 /// The flags the swap chain is created with.
 const FLAGS: i32 = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
@@ -266,13 +266,13 @@ impl Presenter {
     /// Like [`Presenter::wait_for_slot`], but also wakes when `capture`
     /// gets a new frame, so work on it can start before the slot opens.
     /// True only if there is room for a frame; an arrival returns false.
-    pub fn wait_for_slot_or_frame(&self, capture: &WindowCapture, timeout: Duration) -> bool {
+    pub fn wait_for_slot_or_frame(&self, capture: &Capture, timeout: Duration) -> bool {
         let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
         // When both are set, the first handle wins and the event stays
         // set, so the arrival is not lost.
         // SAFETY: both are live handles, owned by us and by `capture`.
         unsafe {
-            WaitForMultipleObjects(&[self.waitable, capture.arrived], false, ms) == WAIT_OBJECT_0
+            WaitForMultipleObjects(&[self.waitable, capture.arrived()], false, ms) == WAIT_OBJECT_0
         }
     }
 

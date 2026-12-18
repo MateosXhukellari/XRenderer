@@ -6,9 +6,9 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use xrender_gpu::{
-    CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
-    RepeatCheck, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory,
-    refresh_period, scaled_position, set_dpi_aware, stop_requested,
+    Capture, CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
+    RepeatCheck, ScreenCapture, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c,
+    process_memory, refresh_period, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
@@ -17,7 +17,7 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture screen|window] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -38,6 +38,11 @@ pub const USAGE: &str =
   --probe          print how hard the game's edges are, once a second (#75):
                    numbers only, nothing is saved. Compare with
                    `python -m xrender_train.edges`
+  --capture screen capture the game's monitor with Desktop Duplication and
+                   crop the game out of it (default, #102): no capture
+                   border. Needs the monitor on this GPU and an 8-bit desktop
+  --capture window capture the game's window with Windows Graphics Capture
+                   (shows a yellow border on Windows 10)
   --framegen       frame generation (#61): when the game runs well below
                    the monitor's refresh rate (e.g. capped at 30 fps on
                    60 Hz), show a frame between every two game frames,
@@ -97,6 +102,15 @@ fn game_away(
     }
 }
 
+/// Where frames come from (#102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// DXGI Desktop Duplication of the game's monitor, cropped to the game.
+    Screen,
+    /// Windows Graphics Capture of the game's window.
+    Window,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub window: String,
@@ -108,6 +122,7 @@ pub struct Args {
     pub border: bool,
     pub cursor: bool,
     pub probe: bool,
+    pub capture: CaptureMode,
     /// Frame generation (#61) and how in-between frames are made.
     pub framegen: Option<FrameGenMode>,
     pub soak: bool,
@@ -126,6 +141,7 @@ impl Args {
             border: true,
             cursor: true,
             probe: false,
+            capture: CaptureMode::Screen,
             framegen: None,
             soak: false,
             debug: cfg!(debug_assertions),
@@ -154,6 +170,15 @@ impl Args {
                 "--no-border" => args.border = false,
                 "--no-cursor" => args.cursor = false,
                 "--probe" => args.probe = true,
+                "--capture" => {
+                    args.capture = match it.next().as_deref() {
+                        Some("screen") => CaptureMode::Screen,
+                        Some("window") => CaptureMode::Window,
+                        other => {
+                            return Err(format!("--capture needs screen or window, not {other:?}"));
+                        }
+                    }
+                }
                 "--framegen" => args.framegen = Some(FrameGenMode::Motion),
                 "--framegen-mix" => args.framegen = Some(FrameGenMode::Mix),
                 "--soak" => args.soak = true,
@@ -320,6 +345,18 @@ fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
     (s(size.0), s(size.1))
 }
 
+/// Starts the capture `--capture` asks for; also used to restart it (#96).
+fn open_capture(
+    mode: CaptureMode,
+    gpu: &Gpu,
+    target: TargetWindow,
+) -> xrender_gpu::Result<Capture> {
+    Ok(match mode {
+        CaptureMode::Screen => Capture::Screen(ScreenCapture::new(gpu, target)?),
+        CaptureMode::Window => Capture::Window(WindowCapture::new(gpu, target)?),
+    })
+}
+
 /// Runs until the window closes, Ctrl+C or `--seconds`. See [`Outcome`].
 pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     set_dpi_aware();
@@ -338,7 +375,11 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
 
     let gpu = Gpu::new(args.debug)?;
     println!("D3D11 device created (debug layer: {})", gpu.debug_layer());
-    let mut capture = WindowCapture::new(&gpu, target)?;
+    let mut capture = open_capture(args.capture, &gpu, target)?;
+    let source = match args.capture {
+        CaptureMode::Screen => "screen capture (Desktop Duplication)",
+        CaptureMode::Window => "Windows Graphics Capture",
+    };
 
     // Wait for the first frame to learn the size before opening our window.
     let started = Instant::now();
@@ -347,17 +388,32 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             break (f.width, f.height);
         }
         if started.elapsed() > Duration::from_secs(3) {
-            return Err("no frame from Windows Graphics Capture in 3 s".into());
+            let why = capture
+                .last_error()
+                .map_or(String::new(), |e| format!(": {e}"));
+            return Err(format!("no frame from {source} in 3 s{why}").into());
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    println!("capturing {:?}: client area {width}x{height}", args.window);
+    println!(
+        "capturing {:?} with {source}: client area {width}x{height}",
+        args.window
+    );
 
     let window = if args.windowed {
         let (w, h) = scaled((width, height), args.scale);
-        OutputWindow::new("XRender (capture -> upscale -> present)", w, h)?
+        let window = OutputWindow::new("XRender (capture -> upscale -> present)", w, h)?;
+        if args.capture == CaptureMode::Screen && !window.exclude_from_capture() {
+            println!(
+                "note: Windows refused to hide our window from screen capture; keep it off the game"
+            );
+        }
+        window
     } else {
-        OutputWindow::overlay("XRender", target)?
+        // Screen capture sees the whole monitor: leave our overlay out of
+        // it, or we capture our own output.
+        OutputWindow::overlay("XRender", target, args.capture == CaptureMode::Screen)
+            .map_err(|e| format!("overlay window: {e} (screen capture needs Windows 10 2004 or newer; try --capture window)"))?
     };
     // Our window is click-through and never takes focus, but the console
     // this was started from still has it: hand the keyboard to the game.
@@ -544,7 +600,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             && last_restart.elapsed() >= RESTART_AFTER
         {
             last_restart = Instant::now();
-            match WindowCapture::new(&gpu, target) {
+            match open_capture(args.capture, &gpu, target) {
                 Ok(c) => {
                     capture = c;
                     println!(
@@ -821,7 +877,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, game_away, scaled};
+    use super::{Args, CaptureMode, game_away, scaled};
     use xrender_gpu::FrameGenMode;
 
     fn parse(a: &[&str]) -> Result<Args, String> {
@@ -861,6 +917,8 @@ mod tests {
             "--no-border",
             "--no-cursor",
             "--probe",
+            "--capture",
+            "window",
             "--framegen",
             "--soak",
             "--no-debug",
@@ -878,6 +936,7 @@ mod tests {
                 border: false,
                 cursor: false,
                 probe: true,
+                capture: CaptureMode::Window,
                 framegen: Some(FrameGenMode::Motion),
                 soak: true,
                 debug: false
@@ -889,6 +948,8 @@ mod tests {
     fn errors() {
         assert!(parse(&["--seconds", "x"]).is_err());
         assert!(parse(&["--window"]).is_err());
+        assert!(parse(&["--capture"]).is_err());
+        assert!(parse(&["--capture", "game"]).is_err());
         assert!(parse(&["--pack"]).is_err());
         assert!(parse(&["--compare"]).is_err()); // needs --pack
         assert!(parse(&["--bogus"]).is_err());
