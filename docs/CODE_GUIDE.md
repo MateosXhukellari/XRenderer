@@ -611,6 +611,10 @@ The pieces, all in `crates/gpu`:
   camera guess finds it) gives the right vectors on 95% of inner blocks and
   a middle frame over 40 dB and 15 dB above the mix; still frames give zero
   vectors.
+  At start the runtime prints a tip to turn off the game's motion blur
+  (`MOTION_BLUR_HINT` in `spike.rs`): blurred edges are hard to match, so
+  in-between frames come out smeared. XRender never changes game settings,
+  so it only asks.
 
 - **Repeated captures** (`repeat.rs`, `shaders/fg_repeat.hlsl`, #61): with
   frame generation on, each captured frame is compared with the previous
