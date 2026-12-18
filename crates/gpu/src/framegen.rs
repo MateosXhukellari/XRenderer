@@ -205,18 +205,44 @@ impl FrameHistory {
         self.filled = self.filled.min(1);
     }
 
-    /// Writes the frame halfway between the previous and the newest frame
-    /// into `dst` (our size): following the motion, or the 50/50 mix.
-    pub(crate) fn middle(&mut self, gpu: &Gpu, dst: &ID3D11UnorderedAccessView) {
+    /// Finds the motion between the previous and the newest frame, once
+    /// per new frame (#109); [`FrameHistory::between`] then uses it. Does
+    /// nothing for the plain mix or without two frames.
+    pub(crate) fn find_motion(&mut self, gpu: &Gpu) {
+        if !self.has_pair() {
+            return;
+        }
         let (prev, next) = (1 - self.latest, self.latest);
-        match &mut self.motion {
-            Some(m) => m.interpolate(
+        if let Some(m) = &mut self.motion {
+            m.find(
                 gpu,
                 (prev, &self.slots[prev].srv),
                 (next, &self.slots[next].srv),
-                dst,
-            ),
-            None => self.blend(gpu, dst, 0.5),
+            );
+        }
+    }
+
+    /// Writes the frame at time `t` between the previous (0) and the
+    /// newest frame (1) into `dst` (our size; `dst_texture` is the texture
+    /// `dst` views): a copy at the ends, else following the motion (found
+    /// by [`FrameHistory::find_motion`]) or a plain mix. With one frame, it
+    /// is copied whatever `t` is.
+    pub(crate) fn between(
+        &self,
+        gpu: &Gpu,
+        dst: &ID3D11UnorderedAccessView,
+        dst_texture: &ID3D11Texture2D,
+        t: f32,
+    ) {
+        let (prev, next) = (1 - self.latest, self.latest);
+        if !self.has_pair() || t >= 1.0 {
+            self.copy_slot(gpu, next, dst_texture);
+        } else if t <= 0.0 {
+            self.copy_slot(gpu, prev, dst_texture);
+        } else if let Some(m) = &self.motion {
+            m.warp(gpu, &self.slots[prev].srv, &self.slots[next].srv, dst, t);
+        } else {
+            self.blend(gpu, dst, t);
         }
     }
 
@@ -254,12 +280,13 @@ impl FrameHistory {
     /// Copies the newest frame into `dst`, an RGBA texture of our size
     /// (the back buffer).
     pub(crate) fn copy_latest(&self, gpu: &Gpu, dst: &ID3D11Texture2D) {
+        self.copy_slot(gpu, self.latest, dst);
+    }
+
+    fn copy_slot(&self, gpu: &Gpu, slot: usize, dst: &ID3D11Texture2D) {
         // SAFETY: both textures are live on this device, single-mip, same
         // format and size.
-        unsafe {
-            gpu.context
-                .CopyResource(dst, &self.slots[self.latest].texture)
-        };
+        unsafe { gpu.context.CopyResource(dst, &self.slots[slot].texture) };
     }
 }
 

@@ -182,6 +182,14 @@ expect a bigger model to rescue a weak result.
   match), so the hint is to turn motion blur off. Not done: generating at
   other points than halfway (45 -> 60 fps, or 3x), which uneven frame
   rates would need.
+- 2026-12-18: **Frame generation picks each refresh's picture by the
+  clock (#109).** The owner chose this first after a Rathalos hunt where
+  MHW ran at 26-29 fps and motion stuttered: the fixed two-refreshes-per-frame
+  pattern held a frame for three refreshes whenever one was late. Each
+  refresh now shows the game at "now minus a measured delay", interpolated
+  between the two newest frames at that time (still interpolation, never
+  extrapolation). The motion search still runs once per game frame; only
+  the warp runs per refresh. Flicker in generated frames is #110.
 
 ### Rust vs C++20 runtime: spike findings (#10)
 The decision comes after the one-day spike (issue 10). Criteria: how painful

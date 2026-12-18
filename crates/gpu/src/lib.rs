@@ -46,6 +46,7 @@ mod upscale;
 mod window;
 
 pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use clock::now_100ns;
 pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };

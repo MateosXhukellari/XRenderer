@@ -587,6 +587,29 @@ The pieces, all in `crates/gpu`:
   line adds game fps and the share of generated frames. Tests: the mix and
   copy on WARP, and the cadence/decision logic (plain Rust).
 
+- **Frame generation, timing by the clock** (`Timeline` in
+  `runtime/src/pacing.rs`, `Presenter::push_frame` / `present_between`,
+  #109): the fixed "in-between frame, then the real one" pattern held a
+  frame for three refreshes whenever the game ran a little below 30 fps
+  (MHW at 26-29 fps under load: 54-58 of 60 refreshes shown). Now each
+  refresh shows the game as it was at `now - delay`: `t` between the two
+  newest frames by their timestamps (0 = previous, 1 = newest), so motion
+  stays even when frames come unevenly. At 30 fps that is the old pattern;
+  at 27 fps `t` drifts by 0.45 each refresh. The delay is how late a frame
+  arrives after the timestamp of the frame before it (when it is first
+  needed): the second-largest of the last 32, plus 2 ms; a frame later
+  than that shows the newest frame (`t` = 1) until it comes. A new frame is
+  upscaled and its motion found once (`push_frame`, when the shown time
+  reaches the newest frame); each refresh then only warps at its `t`
+  (`fg_warp`: frame 0 at p - 2t v, frame 1 at p + 2(1-t) v, mixed by `t`;
+  `--framegen-mix` blends by `t`). Once the newest frame was shown whole and
+  nothing new came, refreshes are skipped. The latency readout now covers
+  every refresh: the time from the game time it shows to the vblank, so it
+  includes the delay. "generated" counts refreshes with 0 < t < 1, "late" those that reached
+  the newest frame because the next was not in yet. Tests:
+  `Timeline` (30 fps alternates, 27 fps holds nothing, delay, idle) and
+  the warp at t = 0.25 and 0.75 on WARP.
+
 - **Frame generation, step 3: frames that follow the motion** (`motion.rs`,
   `shaders/fg_*.hlsl`, #61): `--framegen` now makes the in-between frame
   from the motion between the two frames; `--framegen-mix` keeps step 1's

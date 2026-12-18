@@ -22,8 +22,8 @@ pub(crate) fn ticks_to_100ns(ticks: i64) -> i64 {
     (i128::from(ticks) * 10_000_000 / i128::from(frequency())) as i64
 }
 
-/// The QPC clock now, in 100 ns units.
-pub(crate) fn now_100ns() -> i64 {
+/// The QPC clock now, in 100 ns units: the timeline of frame timestamps.
+pub fn now_100ns() -> i64 {
     let mut t = 0;
     // SAFETY: `t` is a writable i64. Never fails on Windows XP or later.
     let _ = unsafe { QueryPerformanceCounter(&mut t) };

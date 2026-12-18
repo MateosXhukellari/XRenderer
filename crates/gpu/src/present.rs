@@ -28,10 +28,10 @@
 //! right, and a white line between them (`compare.rs`).
 //!
 //! **Frame generation** (#61): with [`Presenter::set_framegen`], upscaled
-//! frames go into a two-frame history first. [`Presenter::present_generated`]
-//! shows a frame between the previous and the new one, and
-//! [`Presenter::present_held`] shows the new one a refresh later
-//! (`framegen.rs`).
+//! frames go into a two-frame history first ([`Presenter::push_frame`]),
+//! and each refresh [`Presenter::present_between`] shows the picture at a
+//! time between the previous and the newest frame (`framegen.rs`; the
+//! runtime picks the time, #109).
 
 use std::time::Duration;
 
@@ -142,9 +142,6 @@ pub struct Presenter {
     comparing: bool,
     /// The last two upscaled frames, with frame generation on (#61).
     history: Option<FrameHistory>,
-    /// A real frame held back behind a generated one: its WGC time (None
-    /// if it has none). Shown by `present_held`.
-    held: Option<Option<i64>>,
 }
 
 impl Presenter {
@@ -218,7 +215,6 @@ impl Presenter {
             cursor: CursorDraw::new(gpu)?,
             comparing: false,
             history: None,
-            held: None,
         })
     }
 
@@ -279,23 +275,17 @@ impl Presenter {
     /// Frame generation on (`Some(mode)`) or off (#61, `framegen.rs`): keeps
     /// the last two upscaled frames (two output-sized textures, made when
     /// turned on, plus the motion search's buffers), so
-    /// [`Presenter::present_generated`] can show a frame between them.
+    /// [`Presenter::present_between`] can show a frame between them.
     /// Returns whether in-between frames follow the motion.
     pub fn set_framegen(&mut self, gpu: &Gpu, mode: Option<FrameGenMode>) -> Result<bool> {
         self.history = match mode {
             Some(m) => Some(FrameHistory::new(gpu, (self.width, self.height), m)?),
             None => None,
         };
-        self.held = None;
         Ok(self
             .history
             .as_ref()
             .is_some_and(FrameHistory::follows_motion))
-    }
-
-    /// Whether a real frame is waiting for [`Presenter::present_held`].
-    pub fn holding(&self) -> bool {
-        self.held.is_some()
     }
 
     /// Forget the previous frame, so the next one is not mixed with it
@@ -310,7 +300,6 @@ impl Presenter {
     /// Frames of any size work; nothing is created per frame. With frame
     /// generation on, the frame is also kept as the newest in the history.
     pub fn present(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
-        self.held = None;
         self.timer.begin(&gpu.context);
         match self.history_targets() {
             Some((uav, tex)) => {
@@ -328,49 +317,44 @@ impl Presenter {
         self.finish(gpu, frame, frame.captured)
     }
 
-    /// Frame generation (#61): upscales `frame` into the history and, if
-    /// there is a previous frame, presents the in-between frame (a 50/50
-    /// mix in step 1) and holds `frame` back for the next refresh
-    /// ([`Presenter::present_held`]). Returns whether it generated; if not
-    /// (no previous frame, or frame generation is off), `frame` itself was
-    /// presented.
-    pub fn present_generated(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
+    /// Frame generation (#61): upscales `frame` into the history as the
+    /// newest frame and finds the motion from the previous one, without
+    /// presenting. False, doing nothing, if frame generation is off or the
+    /// history is not the output's size: then use [`Presenter::present`].
+    pub fn push_frame(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
         let Some((uav, tex)) = self.history_targets() else {
-            self.present(gpu, frame)?;
             return Ok(false);
         };
         self.timer.begin(&gpu.context);
         self.upscale(gpu, frame, &uav, &tex)?;
         let h = self.history.as_mut().expect("history_targets checked it");
         h.push();
-        let generated = h.has_pair();
-        if generated {
-            h.middle(gpu, &self.output);
-        } else {
-            h.copy_latest(gpu, &self.back);
-        }
+        h.find_motion(gpu);
         self.timer.end(&gpu.context);
-        if generated {
-            // Its latency is not measured: only real frames are, so the
-            // readout shows what generation costs the game's own frames.
-            self.held = Some(frame.captured);
-            self.finish(gpu, frame, None)?;
-        } else {
-            self.finish(gpu, frame, frame.captured)?;
-        }
-        Ok(generated)
+        Ok(true)
     }
 
-    /// Presents the real frame held back by
-    /// [`Presenter::present_generated`]. `frame` is the same captured frame
-    /// (still the newest; only the cursor reads it). Returns false, doing
-    /// nothing, if no frame is held.
-    pub fn present_held(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<bool> {
-        let (Some(captured), Some(h)) = (self.held.take(), &self.history) else {
+    /// Presents the picture at time `t` between the previous (0) and the
+    /// newest frame (1) of the history: generated for 0 < t < 1 (#109).
+    /// `shown` is the game time that picture stands for (WGC units), for
+    /// the latency readout. `frame` is the newest captured frame (only the
+    /// cursor reads it). False, doing nothing, without frame generation.
+    pub fn present_between(
+        &mut self,
+        gpu: &Gpu,
+        frame: &CapturedFrame,
+        t: f32,
+        shown: Option<i64>,
+    ) -> Result<bool> {
+        let Some(h) = self
+            .history
+            .as_ref()
+            .filter(|h| h.size() == (self.width, self.height))
+        else {
             return Ok(false);
         };
-        h.copy_latest(gpu, &self.back);
-        self.finish(gpu, frame, captured)?;
+        h.between(gpu, &self.output, &self.back, t);
+        self.finish(gpu, frame, shown)?;
         Ok(true)
     }
 

@@ -93,7 +93,8 @@ struct Params {
     margin: i32,
     mul: i32,
     window: i32,
-    _pad: i32,
+    /// fg_warp: the in-between frame's time, 0 = frame 0, 1 = frame 1.
+    t: f32,
 }
 
 /// A 2D texture both written (UAV) and read (SRV) by the passes.
@@ -313,15 +314,29 @@ impl Motion {
         self.luma_valid[slot] = false;
     }
 
-    /// Writes the in-between frame of the frames in history slots `prev`
+    /// Writes the frame halfway between the frames in history slots `prev`
     /// and `next` (their RGBA views `prev_rgba`, `next_rgba`, output size)
-    /// into `dst`.
+    /// into `dst`: [`Motion::find`] then [`Motion::warp`] at 0.5.
+    #[cfg(test)]
     pub(crate) fn interpolate(
+        &mut self,
+        gpu: &Gpu,
+        prev: (usize, &ID3D11ShaderResourceView),
+        next: (usize, &ID3D11ShaderResourceView),
+        dst: &ID3D11UnorderedAccessView,
+    ) {
+        self.find(gpu, prev, next);
+        self.warp(gpu, prev.1, next.1, dst, 0.5);
+    }
+
+    /// Finds the motion between the frames in history slots `prev` and
+    /// `next` (their RGBA views, output size). Once per new frame; then
+    /// [`Motion::warp`] makes in-between frames from it, as many as needed.
+    pub(crate) fn find(
         &mut self,
         gpu: &Gpu,
         (prev, prev_rgba): (usize, &ID3D11ShaderResourceView),
         (next, next_rgba): (usize, &ID3D11ShaderResourceView),
-        dst: &ID3D11UnorderedAccessView,
     ) {
         for (slot, rgba) in [(prev, prev_rgba), (next, next_rgba)] {
             if !self.luma_valid[slot] {
@@ -380,10 +395,24 @@ impl Motion {
             ..full
         };
         self.search(gpu, level(0), Some(2), 2, fine);
-        // The middle frame.
+    }
+
+    /// Writes the in-between frame at time `t` (0 = `prev_rgba`, 1 =
+    /// `next_rgba`) into `dst`, from the motion [`Motion::find`] found for
+    /// the same two frames.
+    pub(crate) fn warp(
+        &self,
+        gpu: &Gpu,
+        prev_rgba: &ID3D11ShaderResourceView,
+        next_rgba: &ID3D11ShaderResourceView,
+        dst: &ID3D11UnorderedAccessView,
+        t: f32,
+    ) {
+        let s = self.sizes;
         let warp = Params {
             size: s[0].into(),
             blocks: blocks(s[0]).into(),
+            t,
             ..Default::default()
         };
         self.dispatch(
@@ -699,6 +728,15 @@ mod tests {
             motion > mix + 15.0,
             "motion {motion:.1} dB vs mix {mix:.1} dB"
         );
+        // Other times from the same motion (#109): a quarter and three
+        // quarters of the way along the pan.
+        for (t, shift) in [(0.25, (30, 8)), (0.75, (90, 24))] {
+            m.warp(&gpu, views[0], views[1], &out_uav, t);
+            let want = frame(w, h, shift);
+            let got = read_rgba(&gpu, &out, w, h);
+            let q = psnr_inner(&got, &want, w, h, 140);
+            assert!(q > 35.0, "t = {t}: {q:.1} dB");
+        }
     }
 
     /// Still frames give zero vectors and the frame itself (WARP).

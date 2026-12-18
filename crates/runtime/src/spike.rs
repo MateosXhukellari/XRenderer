@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
-    RepeatCheck, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, process_memory,
-    refresh_period, scaled_position, set_dpi_aware, stop_requested,
+    RepeatCheck, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c, now_100ns,
+    process_memory, refresh_period, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
-use crate::pacing::{Cadence, should_generate};
+use crate::pacing::{Cadence, Timeline, should_generate};
 use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
@@ -216,6 +216,9 @@ struct Stats {
     game: u32,
     /// Presents that were generated frames (#61).
     generated: u32,
+    /// While generating, refreshes that reached the newest frame (t = 1)
+    /// because the next one was not in yet: the picture stops there (#109).
+    late: u32,
     /// Captured frames skipped because they repeated the previous picture
     /// (games that hand Windows each frame twice; frame generation only).
     repeats: u32,
@@ -236,6 +239,7 @@ impl Stats {
         self.presented += other.presented;
         self.game += other.game;
         self.generated += other.generated;
+        self.late += other.late;
         self.repeats += other.repeats;
         self.repeat_wait.merge(other.repeat_wait);
         self.present_cpu.merge(other.present_cpu);
@@ -250,7 +254,7 @@ impl Stats {
 /// can only ask.
 const MOTION_BLUR_HINT: &str = "frame generation: tip: turn off the game's motion blur. Blurred edges are hard to follow, so in-between frames come out smeared (XRender doesn't change game settings)";
 
-/// " | game N fps, generated M%, repeats R" for the stats line with --framegen, or
+/// " | game N fps, generated M%, late L, repeats R" for the stats line with --framegen, or
 /// nothing without it.
 struct FrameGen(Option<Stats>);
 
@@ -264,8 +268,8 @@ impl std::fmt::Display for FrameGen {
         };
         write!(
             f,
-            " | game {} fps, generated {share:.0}%, repeats {} (check {})",
-            s.game, s.repeats, s.repeat_wait
+            " | game {} fps, generated {share:.0}%, late {}, repeats {} (check {})",
+            s.game, s.late, s.repeats, s.repeat_wait
         )
     }
 }
@@ -416,9 +420,12 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // take the newest captured frame and present it. Waiting first means the
     // frame we pick is as fresh as possible when it goes on screen.
     let mut slot = false;
-    // A pulled frame newer than the last one shown, with its WGC timestamp.
-    // With the repeat check, set only once its answer says "new".
-    let mut fresh: Option<Option<i64>> = None;
+    // Which picture each refresh shows while generating (#109), and the
+    // pending new frame's own timestamp (None without one) and whether it
+    // follows a gap or resize (then it must not be mixed with the one
+    // before). With the repeat check, a frame is new once its answer says so.
+    let mut timeline = Timeline::new();
+    let mut pending: Option<(Option<i64>, bool)> = None;
     // Timestamped lines for unusual events: frame gaps, stalls, focus (#72).
     let mut watch = Watch::new(started);
     watch.title(Instant::now(), &args.window, target);
@@ -442,7 +449,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             // With the repeat check, an arriving frame wakes the loop too,
             // so its check runs on the GPU before the slot opens.
             let wait = Duration::from_millis(50);
-            slot = if repeats.is_some() && !presenter.holding() {
+            slot = if repeats.is_some() {
                 presenter.wait_for_slot_or_frame(&capture, wait)
             } else {
                 presenter.wait_for_slot(wait)
@@ -476,15 +483,17 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         }
         // With the repeat check, frames are pulled (and their check
         // submitted) as they arrive; otherwise only when a slot is free.
-        // Not while holding: the held frame is the one in `capture`.
-        if !presenter.holding() && (slot || repeats.is_some()) {
+        // The newest new frame this pass, by its timestamp (only the newest
+        // matters: the capture holds only it).
+        let mut newest: Option<Option<i64>> = None;
+        if slot || repeats.is_some() {
             let t = Instant::now();
             let latest = capture.latest_frame()?;
             pass.capture = t.elapsed();
             if let Some(frame) = latest {
                 match &mut repeats {
                     Some(check) => check.submit(&gpu, frame)?,
-                    None => fresh = Some(frame.captured()),
+                    None => newest = Some(frame.captured()),
                 }
             }
         }
@@ -492,90 +501,114 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             // A repeat of the last picture is not a game frame: skip it, or
             // a game sending each frame twice looks like 60 fps and frame
             // generation never runs. Take the answers the GPU has; when a
-            // frame is about to be shown, wait for all of them.
-            let block = slot && !presenter.holding();
-            while let Some(c) = check.next(&gpu, block)? {
+            // frame may be shown, wait for all of them.
+            while let Some(c) = check.next(&gpu, slot)? {
                 if c.repeat {
                     // The picture in `capture` is unchanged, so a new frame
                     // pulled before it is still the one to show.
                     stats.repeats += 1;
                 } else {
-                    fresh = Some(c.captured);
+                    newest = Some(c.captured);
                 }
             }
-            if block {
+            if slot {
                 stats.repeat_wait.add(check.take_wait());
             }
         }
-        if slot && presenter.holding() {
-            // The real frame behind last refresh's generated one (#61).
-            let t = Instant::now();
-            if let Some(frame) = capture.frame() {
-                presenter.present_held(&gpu, frame)?;
-                stats.presented += 1;
+        if let Some(captured) = newest {
+            // A new game frame: it is the pending one until shown.
+            let now = now_100ns();
+            let continuous = captured.is_some_and(|c| cadence.push(c));
+            timeline.arrive(captured.unwrap_or(now), now);
+            let resized = capture.frame().is_some_and(|f| (f.width, f.height) != size);
+            pending = Some((captured, !continuous || resized));
+            let generate = args.framegen.is_some()
+                && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
+            if generate != generating {
+                generating = generate;
+                let fps = cadence.fps().unwrap_or(0.0);
+                println!(
+                    "[{:>8.3} s] frame generation: {} (game ~{fps:.0} fps)",
+                    started.elapsed().as_secs_f64(),
+                    if generate { "generating" } else { "paused" }
+                );
             }
-            pass.present = t.elapsed();
-            stats.present_cpu.add(pass.present);
-            slot = false;
-        } else if slot {
-            match fresh.take() {
-                Some(captured) => {
-                    // A repeat pulled after the new frame replaced it in
-                    // `capture`: same picture, so give it back its time.
-                    capture.restamp(captured);
-                    let frame = capture.frame().expect("a frame was pulled");
-                    watch.frame(Instant::now(), frame.age_ms());
-                    if (frame.width, frame.height) != size {
-                        size = (frame.width, frame.height);
-                        println!("resized: {}x{}", size.0, size.1);
-                        presenter.forget_previous();
-                    }
-                    let continuous = frame.captured().is_some_and(|c| cadence.push(c));
-                    let generate = args.framegen.is_some()
-                        && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
-                    if generate != generating {
-                        generating = generate;
-                        let fps = cadence.fps().unwrap_or(0.0);
-                        println!(
-                            "[{:>8.3} s] frame generation: {} (game ~{fps:.0} fps)",
-                            started.elapsed().as_secs_f64(),
-                            if generate { "generating" } else { "paused" }
-                        );
-                    }
-                    if !continuous {
-                        presenter.forget_previous();
-                    }
-                    let t = Instant::now();
-                    let was = presenter.using_network();
-                    if generate {
-                        if presenter.present_generated(&gpu, frame)? {
-                            stats.generated += 1;
-                        }
-                    } else {
-                        presenter.present(&gpu, frame)?;
-                    }
-                    if args.pack.is_some() && presenter.using_network() != was {
-                        let now = if presenter.using_network() {
-                            "model"
-                        } else {
-                            "bicubic"
-                        };
-                        println!("now upscaling with: {now}");
-                    }
-                    pass.present = t.elapsed();
-                    if let Some(p) = &probe {
-                        p.add(&gpu, frame);
-                    }
-                    stats.present_cpu.add(pass.present);
-                    stats.presented += 1;
-                    stats.game += 1;
-                    slot = false;
+        }
+        if slot {
+            let t = Instant::now();
+            // The game time this refresh shows: while generating, behind
+            // the newest frame by the measured delay; otherwise as soon as
+            // a frame is in.
+            let g = if generating {
+                let fallback = cadence.interval().map_or(500_000, |i| i * 3 / 2);
+                now_100ns() - timeline.delay(fallback)
+            } else {
+                i64::MAX
+            };
+            let mut presented = false;
+            if timeline.should_push(g)
+                && let Some((captured, fresh_start)) = pending.take()
+            {
+                // A repeat pulled after the new frame replaced it in
+                // `capture`: same picture, so give it back its time.
+                capture.restamp(captured);
+                let frame = capture.frame().expect("a frame was pulled");
+                watch.frame(Instant::now(), frame.age_ms());
+                if (frame.width, frame.height) != size {
+                    size = (frame.width, frame.height);
+                    println!("resized: {}x{}", size.0, size.1);
                 }
+                let was = presenter.using_network();
+                if !(generating && presenter.push_frame(&gpu, frame)?) {
+                    presenter.present(&gpu, frame)?;
+                    presented = true;
+                }
+                timeline.push();
+                if fresh_start || presented {
+                    // Not mixed with the frame before a gap or resize; a
+                    // frame shown as is starts over too.
+                    presenter.forget_previous();
+                    timeline.forget_previous();
+                }
+                if presented {
+                    timeline.shown(1.0);
+                }
+                if args.pack.is_some() && presenter.using_network() != was {
+                    let now = if presenter.using_network() {
+                        "model"
+                    } else {
+                        "bicubic"
+                    };
+                    println!("now upscaling with: {now}");
+                }
+                if let Some(p) = &probe {
+                    p.add(&gpu, frame);
+                }
+                stats.game += 1;
+            }
+            if !presented
+                && generating
+                && !timeline.idle()
+                && let (Some((tpos, shown)), Some(frame)) = (timeline.position(g), capture.frame())
+            {
+                presenter.present_between(&gpu, frame, tpos, Some(shown))?;
+                timeline.shown(tpos);
+                if tpos > 0.0 && tpos < 1.0 {
+                    stats.generated += 1;
+                } else if tpos >= 1.0 {
+                    stats.late += 1;
+                }
+                presented = true;
+            }
+            if presented {
+                pass.present = t.elapsed();
+                stats.present_cpu.add(pass.present);
+                stats.presented += 1;
+                slot = false;
+            } else {
                 // Nothing new (a static window sends no frames): keep the
                 // slot and sleep until a frame comes, instead of spinning.
-                None => {
-                    capture.wait_for_frame(Duration::from_millis(50));
-                }
+                capture.wait_for_frame(Duration::from_millis(50));
             }
         }
         if let Some(d) = presenter.displayed_latency() {
@@ -629,8 +662,13 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     );
     if args.framegen.is_some() {
         println!(
-            "frame generation: {} game frames, {} generated ({} shown in all), {} repeated captures skipped (check wait {})",
-            total.game, total.generated, total.presented, total.repeats, total.repeat_wait
+            "frame generation: {} game frames, {} generated ({} shown in all), {} late, {} repeated captures skipped (check wait {})",
+            total.game,
+            total.generated,
+            total.presented,
+            total.late,
+            total.repeats,
+            total.repeat_wait
         );
     }
     println!(

@@ -21,7 +21,7 @@ cbuffer Params : register(b0)
     int margin;        // global search: pixels left out at each side
     int mul;           // global search: previous centre x mul
     int window;        // global window radius around the camera guess
-    int _pad;
+    float t;           // fg_warp: where the frame lies, 0 = frame 0, 1 = frame 1
 };
 
 static const uint FLAG_INIT = 1;      // start from the coarser level's vectors

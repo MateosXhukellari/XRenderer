@@ -1,7 +1,9 @@
-// Frame generation (#61): the in-between frame. Block vectors (full-size
-// half-motions) are spread smoothly over the pixels (bilinear, as PyTorch
-// interpolate(align_corners=False)), and each output pixel is the mix of
-// frame 0 at p - v and frame 1 at p + v, so no holes appear.
+// Frame generation (#61): an in-between frame at time t (0 = frame 0,
+// 1 = frame 1). Block vectors (full-size half-motions, so the whole motion
+// is 2v) are spread smoothly over the pixels (bilinear, as PyTorch
+// interpolate(align_corners=False)), and each output pixel mixes frame 0
+// at p - 2t v and frame 1 at p + 2(1-t) v, weighted by how near each is in
+// time, so no holes appear. At t = 0.5 that is p - v and p + v (#109).
 #include "fg_common.hlsli"
 
 Texture2D<float4> prev : register(t0);
@@ -16,7 +18,7 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     float2 p = float2(id.xy) + 0.5;
     float2 v = vec.SampleLevel(linear_clamp, p / float2(blocks * BLOCK), 0);
-    float4 c0 = prev.SampleLevel(linear_clamp, (p - v) / float2(size), 0);
-    float4 c1 = next.SampleLevel(linear_clamp, (p + v) / float2(size), 0);
-    dst[id.xy] = float4(0.5 * (c0.rgb + c1.rgb), 1.0);
+    float4 c0 = prev.SampleLevel(linear_clamp, (p - 2.0 * t * v) / float2(size), 0);
+    float4 c1 = next.SampleLevel(linear_clamp, (p + 2.0 * (1.0 - t) * v) / float2(size), 0);
+    dst[id.xy] = float4(lerp(c0.rgb, c1.rgb, t), 1.0);
 }
