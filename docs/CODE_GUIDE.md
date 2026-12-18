@@ -515,6 +515,25 @@ The pieces, all in `crates/gpu`:
   changes size, WGC's frame pool is recreated too. WGC's `FrameArrived`
   sets an event, so the loop can sleep until a frame comes
   (`wait_for_frame`) instead of polling.
+- **`ScreenCapture`** (`duplication.rs`, #102, the default; `--capture
+  window` keeps WGC): DXGI Desktop Duplication of the monitor the game is
+  on, cropped to the game's client area (`screen_box`, unit tests), so
+  there is no WGC border on Windows 10. Our overlay hides itself from
+  screen captures (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`,
+  Windows 10 2004+) before it first shows, or we would capture our own
+  output. A capture thread polls `AcquireNextFrame` with a zero timeout
+  and a 1 ms sleep: waiting inside it holds the device's lock, and the
+  render thread's calls stalled ~20 ms each (`live_screen_capture`,
+  ignored test, vs 0.04 ms without capture; with polling the slowest was
+  1.6 ms). The device is multithread-protected so both threads can use
+  the immediate context; the capture thread only copies. Each new image's
+  crop goes into a texture of the thread's own, then `latest_frame`
+  copies it into the `CapturedFrame`, under one mutex. `LastPresentTime`
+  (QPC) is the timestamp. Frames are skipped while the game is minimized;
+  `DXGI_ERROR_ACCESS_LOST` (mode change, fullscreen switch, UAC) makes a
+  new duplication. Needs the monitor on our GPU and an 8-bit desktop;
+  otherwise `last_error` says why and the runtime suggests `--capture
+  window`. `Capture` wraps both captures for the render loop.
 - **`OutputWindow`** (`window.rs`): our window and a non-blocking message
   pump. `OutputWindow::overlay` makes a borderless window over the whole
   monitor, always on top, that **mouse clicks pass through**
@@ -832,6 +851,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_render.py` | Rendered pairs have the right sizes and are deterministic per seed, masks are 0/1 per pixel and cover the same share at both sizes, rendered LR edges are hard, supersampled HR is softer with the same LR, and `train --shapes` adds a rendered-shapes gate section and checks its options. |
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
+| `gpu/src/duplication.rs` unit tests | `screen_box` crops fullscreen, a window on a monitor left of the main one, clips a window partly off the monitor and gives None off it or at zero size. |
 | `gpu/src/repeat.rs` unit test | On WARP the same picture twice is a repeat, one changed pixel on the grid is not, and a new size starts over. |
 | `gpu/src/repeat.rs` unit test | On WARP, seven submits before any answer is read come back in order with their timestamps (past the 4 readback buffers). |
 | `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; fine texture moved by half pixels stays sharp; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |

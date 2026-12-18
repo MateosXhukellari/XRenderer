@@ -8,8 +8,10 @@
 //!
 //! Pieces (issue 10, the capture/present spike):
 //! - [`Gpu`]: the D3D11 device, optionally with the debug layer.
-//! - [`TargetWindow`] + [`WindowCapture`]: Windows Graphics Capture of
-//!   another program's window into GPU textures.
+//! - [`TargetWindow`] + [`ScreenCapture`] / [`WindowCapture`] (both behind
+//!   [`Capture`]): DXGI Desktop Duplication of the game's monitor, cropped
+//!   to the game (#102), or Windows Graphics Capture of the game's window,
+//!   into GPU textures.
 //! - [`OutputWindow`] + [`Presenter`]: our own window (a click-through
 //!   overlay over the game, #12) and its paced swap chain. The presenter
 //!   upscales each frame to the window's size with a compute shader (#13,
@@ -34,6 +36,7 @@ mod clock;
 mod compare;
 mod cursor;
 mod device;
+mod duplication;
 mod framegen;
 mod motion;
 mod network;
@@ -47,11 +50,12 @@ mod timing;
 mod upscale;
 mod window;
 
-pub use capture::{CapturedFrame, TargetWindow, WindowCapture};
+pub use capture::{Capture, CapturedFrame, TargetWindow, WindowCapture};
 pub use cursor::{
     CursorLock, ScreenRect, SystemCursor, catch_ctrl_c, scaled_position, stop_requested,
 };
 pub use device::{Gpu, process_memory};
+pub use duplication::ScreenCapture;
 pub use framegen::{FrameGenMode, refresh_period};
 pub use network::Network;
 pub use present::Presenter;
