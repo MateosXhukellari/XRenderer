@@ -42,7 +42,8 @@ pub const USAGE: &str =
                    the monitor's refresh rate (e.g. capped at 30 fps on
                    60 Hz), show a frame between every two game frames,
                    made by following the motion between them. Costs one
-                   refresh of added latency
+                   refresh of added latency. Turn off the game's motion
+                   blur for it (XRender never changes game settings)
   --framegen-mix   frame generation with a plain 50/50 mix instead (ghosts
                    on motion), to compare
   --soak           memory soak test (#20): exit with code 3 if RAM or VRAM
@@ -243,6 +244,12 @@ impl Stats {
     }
 }
 
+/// Printed at start with frame generation. In-game motion blur smears the
+/// edges the motion search matches, so in-between frames come out worse
+/// (DECISIONS, 2026-12-17). XRender must not change game settings, so it
+/// can only ask.
+const MOTION_BLUR_HINT: &str = "frame generation: tip: turn off the game's motion blur. Blurred edges are hard to follow, so in-between frames come out smeared (XRender doesn't change game settings)";
+
 /// " | game N fps, generated M%, repeats R" for the stats line with --framegen, or
 /// nothing without it.
 struct FrameGen(Option<Stats>);
@@ -361,6 +368,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             ),
             None => println!("frame generation: monitor refresh rate unknown, so it stays off"),
         }
+        println!("{MOTION_BLUR_HINT}");
     }
     let mut cadence = Cadence::new();
     let mut soak = Soak::new();
