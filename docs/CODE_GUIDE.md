@@ -612,6 +612,14 @@ The pieces, all in `crates/gpu`:
   shared memory per group let few groups run at once, so the +-1 and
   quarter-step levels use a variant with room for 5x5 candidates only
   (`fg_search_narrow`, vs `fg_search_wide` for 1/4 size).
+  **Half-size search** (#112): outputs 1600 px wide or more search on a
+  half-size grey copy (`fg_luma` averages 2x2 pixels, `mul` = 2), and
+  `fg_warp` looks the vectors up at p / 2 and doubles them; the in-between
+  frame is still made at full size. 1920x1080: **1.00 ms** (was 3.13 ms;
+  `bench_motion`), so blocks are 16x16 output pixels and the finest step
+  half an output pixel. 1280x720 is unchanged (1.45 ms). The bicubic pass
+  at 1080p costs 0.21 ms (`bench_bicubic`). Test: the pan at twice the
+  size, searched at half size, still lands the in-between frame.
   Tests on WARP: a 120 x 32 px pan (past the 1/4-size window, so only the
   camera guess finds it) gives the right vectors on 95% of inner blocks and
   a middle frame over 40 dB and 15 dB above the mix; still frames give zero

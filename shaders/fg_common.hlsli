@@ -19,7 +19,8 @@ cbuffer Params : register(b0)
     float penalty;     // SAD + penalty * pixels moved from the start
     float rel_penalty; // SAD * (1 + rel_penalty * pixels moved)
     int margin;        // global search: pixels left out at each side
-    int mul;           // global search: previous centre x mul
+    int mul;           // global search: previous centre x mul; fg_luma /
+                       // fg_warp: search size = output / mul (1 or 2)
     int window;        // global window radius around the camera guess
     int _pad;
 };
