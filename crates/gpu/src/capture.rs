@@ -10,13 +10,16 @@
 //! preallocated and recreated only when the client area changes size, so the
 //! per-frame path creates no GPU resources.
 
+use std::time::Duration;
+
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
@@ -25,6 +28,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAtt
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -321,6 +325,10 @@ pub struct WindowCapture {
     resizes: u32,
     /// Clipped frames skipped in a row (see [`SETTLE_FRAMES`]).
     clipped_streak: u32,
+    /// Auto-reset event that WGC's FrameArrived sets, so the render loop
+    /// can sleep until a frame comes instead of polling. We own it.
+    pub(crate) arrived: HANDLE,
+    arrived_token: i64,
 }
 
 impl WindowCapture {
@@ -350,6 +358,18 @@ impl WindowCapture {
         // Not supported on every Windows 10 build; failing is harmless.
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
+        // SAFETY: no security attributes, auto-reset, not signalled, no
+        // name. We own the handle; it is closed on drop.
+        let arrived = unsafe { CreateEventW(None, false, false, PCWSTR::null())? };
+        // HANDLE isn't Send; the handler runs on a WGC thread, so pass the
+        // value. The event outlives the handler: Drop removes the handler
+        // before closing it.
+        let raw = arrived.0 as usize;
+        let arrived_token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            // SAFETY: `raw` is our live event handle (see above).
+            unsafe { SetEvent(HANDLE(raw as *mut _))? };
+            Ok(())
+        }))?;
         session.StartCapture()?;
         Ok(Self {
             pool,
@@ -362,6 +382,8 @@ impl WindowCapture {
             frame: None,
             resizes: 0,
             clipped_streak: 0,
+            arrived,
+            arrived_token,
         })
     }
 
@@ -445,6 +467,23 @@ impl WindowCapture {
         Ok(Some(&*dest))
     }
 
+    /// Sleeps until WGC has a new frame queued (or `timeout`); true if one
+    /// came. A frame that came since the last wait counts at once.
+    pub fn wait_for_frame(&self, timeout: Duration) -> bool {
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: `self.arrived` is a live event handle we own.
+        unsafe { WaitForSingleObject(self.arrived, ms) == WAIT_OBJECT_0 }
+    }
+
+    /// Sets the timestamp of the frame held in [`WindowCapture::frame`].
+    /// For a repeated picture that replaced the newer original before it
+    /// was shown: the picture is the original's, so its timestamp is too.
+    pub fn restamp(&mut self, captured: Option<i64>) {
+        if let Some(f) = &mut self.frame {
+            f.captured = captured;
+        }
+    }
+
     /// The last frame returned by [`WindowCapture::latest_frame`], if any.
     pub fn frame(&self) -> Option<&CapturedFrame> {
         self.frame.as_ref()
@@ -459,8 +498,11 @@ impl WindowCapture {
 
 impl Drop for WindowCapture {
     fn drop(&mut self) {
+        let _ = self.pool.RemoveFrameArrived(self.arrived_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        // SAFETY: we own the handle and the handler that used it is gone.
+        let _ = unsafe { CloseHandle(self.arrived) };
     }
 }
 

@@ -486,7 +486,9 @@ The pieces, all in `crates/gpu`:
   a window resizes, WGC can send a frame or two that lag behind the new size;
   up to 10 such frames in a row are skipped so each resize recreates the
   texture once. The crop math (`copy_box`) has unit tests. When the window
-  changes size, WGC's frame pool is recreated too.
+  changes size, WGC's frame pool is recreated too. WGC's `FrameArrived`
+  sets an event, so the loop can sleep until a frame comes
+  (`wait_for_frame`) instead of polling.
 - **`OutputWindow`** (`window.rs`): our window and a non-blocking message
   pump. `OutputWindow::overlay` makes a borderless window over the whole
   monitor, always on top, that **mouse clicks pass through**
@@ -504,6 +506,9 @@ The pieces, all in `crates/gpu`:
     latency of 1. The loop waits until there is room for one frame
     (`wait_for_slot`), then takes the newest captured frame and presents
     it. So at most one frame waits for the screen, and it is the freshest.
+    With the repeat check (below), `wait_for_slot_or_frame` also wakes
+    when a frame arrives, so the frame is pulled and its check started
+    before the slot opens.
   - **Added latency** (`displayed_latency`): WGC stamps each frame with the
     vblank (screen refresh) at which DWM, the desktop compositor, shows the
     game frame. DXGI's frame statistics say at which vblank our copy was
@@ -617,9 +622,15 @@ The pieces, all in `crates/gpu`:
   one on a grid of every 4th pixel; an exact repeat is skipped (not
   counted by `Cadence`, not shown; the slot waits for the next new frame).
   Monster Hunter World capped at 30 fps reached the capture as 60 updates a
-  second, so the cadence said 60 fps and nothing was generated. The answer
-  is read back at once (the CPU waits for the GPU); the stats line shows
-  `repeats N (check ...)` with that wait, and the summary the totals.
+  second, so the cadence said 60 fps and nothing was generated. The check
+  is asynchronous: `submit` queues it as the frame arrives (up to 4 in
+  flight, each with its own readback buffer) and `next` returns the
+  answers in order, waiting only when a slot opens before the GPU got to
+  it. A sync readback had waited 2.5 ms on average, max 55 ms. A repeat
+  pulled after a new frame that was not shown yet replaces it in the
+  capture texture with the same picture, so the loop gives it back the new
+  frame's timestamp (`restamp`). The stats line shows `repeats N
+  (check ...)` with the CPU wait, and the summary the totals.
 
 - **Memory soak check** (`runtime/src/soak.rs`, `gpu::process_memory`,
   #20): once a second the runtime reads its private RAM
@@ -727,6 +738,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `test_capture.py` | Scene numbering and slugs, `save_pair` writes loadable scenes and refuses a moved camera or a wrong size, and the F9 session saves scenes, keeps the step after a failed grab, resets on F10, stops after `--scenes`, and stops cleanly on Ctrl+C. |
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
 | `gpu/src/repeat.rs` unit test | On WARP the same picture twice is a repeat, one changed pixel on the grid is not, and a new size starts over. |
+| `gpu/src/repeat.rs` unit test | On WARP, seven submits before any answer is read come back in order with their timestamps (past the 4 readback buffers). |
 | `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
