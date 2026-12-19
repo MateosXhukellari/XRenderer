@@ -520,7 +520,10 @@ The pieces, all in `crates/gpu`:
   there is no WGC border on Windows 10. Our overlay hides itself from
   screen captures (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`,
   Windows 10 2004+) before it first shows, or we would capture our own
-  output. A capture thread polls `AcquireNextFrame` with a zero timeout
+  output. It must be made opaque first (`SetLayeredWindowAttributes`):
+  before that a layered window has no surface and the call fails with
+  0x80070008, "not enough memory" (`overlay_hidden_from_capture`, ignored
+  test: it opens a full-screen window). A capture thread polls `AcquireNextFrame` with a zero timeout
   and a 1 ms sleep: waiting inside it holds the device's lock, and the
   render thread's calls stalled ~20 ms each (`live_screen_capture`,
   ignored test, vs 0.04 ms without capture; with polling the slowest was
