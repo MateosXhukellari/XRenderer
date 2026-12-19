@@ -12,9 +12,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, IDC_ARROW, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE,
     PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    SetWindowDisplayAffinity, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -61,7 +62,8 @@ impl OutputWindow {
                 bottom: rect.bottom - rect.top,
             },
         )?;
-        show_opaque(hwnd)?;
+        make_opaque(hwnd)?;
+        show(hwnd);
         Ok(Self {
             hwnd,
             width,
@@ -73,8 +75,10 @@ impl OutputWindow {
     /// monitor the game is on, always on top, and **click-through**: mouse
     /// and keyboard go to the game underneath, and our window never takes
     /// focus. Closing it is done from the console (Ctrl+C) for now; hotkeys
-    /// come with #17.
-    pub fn overlay(title: &str, over: TargetWindow) -> Result<Self> {
+    /// come with #17. With `hidden_from_capture` it is left out of screen
+    /// captures from before it first shows (see
+    /// [`OutputWindow::exclude_from_capture`]).
+    pub fn overlay(title: &str, over: TargetWindow, hidden_from_capture: bool) -> Result<Self> {
         // SAFETY: MonitorFromWindow accepts any handle; NEAREST always
         // returns a monitor.
         let monitor = unsafe { MonitorFromWindow(over.0, MONITOR_DEFAULTTONEAREST) };
@@ -99,12 +103,29 @@ impl OutputWindow {
                 bottom: m.bottom - m.top,
             },
         )?;
-        show_opaque(hwnd)?;
-        Ok(Self {
+        let window = Self {
             hwnd,
             width: (m.right - m.left).max(0) as u32,
             height: (m.bottom - m.top).max(0) as u32,
-        })
+        };
+        make_opaque(hwnd)?;
+        // After make_opaque: before it, a layered window has no surface yet
+        // and Windows refuses with "not enough memory" (0x80070008).
+        if hidden_from_capture && !window.exclude_from_capture() {
+            return Err(windows::core::Error::from_thread());
+        }
+        show(hwnd);
+        Ok(window)
+    }
+
+    /// Asks Windows to leave this window out of screen captures (Desktop
+    /// Duplication, screenshots, recordings) while still showing it on the
+    /// monitor, so screen capture (#102) sees the game under the overlay
+    /// and not our own output. Needs Windows 10 2004 or newer; false if
+    /// refused.
+    pub fn exclude_from_capture(&self) -> bool {
+        // SAFETY: our own live window handle.
+        unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok()
     }
 
     /// The client area size in pixels, as created.
@@ -136,15 +157,17 @@ impl OutputWindow {
 const CLICK_THROUGH: WINDOW_EX_STYLE =
     WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0);
 
-/// Shows a layered window without activating it. A layered window is
-/// invisible until it gets attributes: fully opaque, we only want the
-/// click-through, not see-through.
-fn show_opaque(hwnd: HWND) -> Result<()> {
+/// A layered window is invisible until it gets attributes: fully opaque,
+/// we only want the click-through, not see-through.
+fn make_opaque(hwnd: HWND) -> Result<()> {
     // SAFETY: `hwnd` is a window this thread just created.
-    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
-    // SAFETY: as above. The return value is the previous visibility.
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
+}
+
+/// Shows the window without activating it.
+fn show(hwnd: HWND) {
+    // SAFETY: `hwnd` is a window this thread just created. The return value is the previous visibility.
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    Ok(())
 }
 
 /// Registers our window class (once) and creates a window. `r` holds x, y,
@@ -201,4 +224,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
     // SAFETY: forwarding the unchanged arguments Windows passed to us.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputWindow;
+    use crate::capture::TargetWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    /// The screen-capture overlay can be created hidden from capture
+    /// (#108: it failed with 0x80070008 when asked before the window was
+    /// made opaque). Flashes a black full-screen window, and needs a
+    /// desktop session: `cargo test -p xrender-gpu overlay_hidden --
+    /// --ignored`
+    #[test]
+    #[ignore = "opens a full-screen window"]
+    fn overlay_hidden_from_capture() {
+        // SAFETY: plain call, no arguments.
+        let desktop = TargetWindow(unsafe { GetDesktopWindow() });
+        let w = OutputWindow::overlay("XRender test", desktop, true);
+        assert!(w.is_ok(), "{:?}", w.err());
+    }
 }

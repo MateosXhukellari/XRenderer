@@ -273,7 +273,7 @@ impl CapturedFrame {
         self.captured
     }
 
-    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+    pub(crate) fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -503,6 +503,71 @@ impl Drop for WindowCapture {
         let _ = self.pool.Close();
         // SAFETY: we own the handle and the handler that used it is gone.
         let _ = unsafe { CloseHandle(self.arrived) };
+    }
+}
+
+/// The capture in use: the monitor with Desktop Duplication (default, #102)
+/// or the game's window with WGC (`--capture window`). Same calls for both.
+pub enum Capture {
+    Screen(crate::ScreenCapture),
+    Window(WindowCapture),
+}
+
+impl Capture {
+    /// See [`WindowCapture::latest_frame`].
+    pub fn latest_frame(&mut self) -> Result<Option<&CapturedFrame>> {
+        match self {
+            Self::Screen(c) => c.latest_frame(),
+            Self::Window(c) => c.latest_frame(),
+        }
+    }
+
+    /// See [`WindowCapture::wait_for_frame`].
+    pub fn wait_for_frame(&self, timeout: Duration) -> bool {
+        match self {
+            Self::Screen(c) => c.wait_for_frame(timeout),
+            Self::Window(c) => c.wait_for_frame(timeout),
+        }
+    }
+
+    /// See [`WindowCapture::restamp`].
+    pub fn restamp(&mut self, captured: Option<i64>) {
+        match self {
+            Self::Screen(c) => c.restamp(captured),
+            Self::Window(c) => c.restamp(captured),
+        }
+    }
+
+    /// See [`WindowCapture::frame`].
+    pub fn frame(&self) -> Option<&CapturedFrame> {
+        match self {
+            Self::Screen(c) => c.frame(),
+            Self::Window(c) => c.frame(),
+        }
+    }
+
+    /// See [`WindowCapture::resizes`].
+    pub fn resizes(&self) -> u32 {
+        match self {
+            Self::Screen(c) => c.resizes(),
+            Self::Window(c) => c.resizes(),
+        }
+    }
+
+    /// Why no frames come, if the capture knows (screen capture only).
+    pub fn last_error(&self) -> Option<String> {
+        match self {
+            Self::Screen(c) => c.last_error(),
+            Self::Window(_) => None,
+        }
+    }
+
+    /// The event set when a frame arrives.
+    pub(crate) fn arrived(&self) -> HANDLE {
+        match self {
+            Self::Screen(c) => c.arrived,
+            Self::Window(c) => c.arrived,
+        }
     }
 }
 
