@@ -725,6 +725,81 @@ mod tests {
         );
     }
 
+    /// Whether pixel (x, y) is part of the still "HUD" of
+    /// [`still_hud_survives_a_pan`]: a 200x40 box at (220, 300) of 2 px
+    /// strokes with background showing between them, like text.
+    fn hud_at(x: u32, y: u32) -> bool {
+        (220..420).contains(&x)
+            && (300..340).contains(&y)
+            && ((x / 2).is_multiple_of(4) || (y / 2).is_multiple_of(5))
+    }
+
+    /// `frame` with the white HUD drawn on top at a fixed place.
+    fn with_hud(mut f: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
+        for y in 0..h {
+            for x in 0..w {
+                if hud_at(x, y) {
+                    let i = ((y * w + x) * 4) as usize;
+                    f[i..i + 3].copy_from_slice(&[255, 255, 255]);
+                }
+            }
+        }
+        f
+    }
+
+    /// A still HUD over a fast pan (#110): its blocks are mostly background,
+    /// so the block vectors carry the pan; the HUD pixels must still stay
+    /// where they are instead of being dragged with the world (WARP).
+    #[test]
+    fn still_hud_survives_a_pan() {
+        let gpu = Gpu::warp().unwrap();
+        let (w, h) = (640u32, 640u32);
+        let half = (60, 16);
+        let f0 = with_hud(frame(w, h, (0, 0)), w, h);
+        let f1 = with_hud(frame(w, h, (2 * half.0, 2 * half.1)), w, h);
+        let mid = with_hud(frame(w, h, half), w, h);
+        let (_t0, s0) = rgba_src(&gpu, w, h, &f0);
+        let (_t1, s1) = rgba_src(&gpu, w, h, &f1);
+        let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+        let (out, out_uav) = rgba_texture(&gpu, w, h);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        let got = read_rgba(&gpu, &out, w, h);
+
+        // Every HUD pixel comes out white (within 2 levels).
+        let mut wrong = 0;
+        let mut total = 0;
+        for y in 0..h {
+            for x in 0..w {
+                if hud_at(x, y) {
+                    total += 1;
+                    if got[(y * w + x) as usize][..3].iter().any(|&c| c < 253) {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, 0, "{wrong} of {total} HUD pixels were not kept");
+        // The panning world away from the HUD (3 blocks around its box,
+        // whose vectors the HUD pulls toward 0) still follows the motion.
+        let mut se = 0.0;
+        let mut n = 0.0;
+        for y in 140..h - 140 {
+            for x in 140..w - 140 {
+                if (196..444).contains(&x) && (276..364).contains(&y) {
+                    continue;
+                }
+                let i = (y * w + x) as usize;
+                for c in 0..3 {
+                    let d = got[i][c] as f64 - mid[i * 4 + c] as f64;
+                    se += d * d;
+                    n += 1.0;
+                }
+            }
+        }
+        let world = 10.0 * (255.0f64 * 255.0 / (se / n).max(1e-10)).log10();
+        assert!(world > 40.0, "world {world:.1} dB");
+    }
+
     /// Still frames give zero vectors and the frame itself (WARP).
     #[test]
     fn still_frames_stay_still() {
