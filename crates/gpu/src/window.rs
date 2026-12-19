@@ -62,7 +62,8 @@ impl OutputWindow {
                 bottom: rect.bottom - rect.top,
             },
         )?;
-        show_opaque(hwnd)?;
+        make_opaque(hwnd)?;
+        show(hwnd);
         Ok(Self {
             hwnd,
             width,
@@ -107,10 +108,13 @@ impl OutputWindow {
             width: (m.right - m.left).max(0) as u32,
             height: (m.bottom - m.top).max(0) as u32,
         };
+        make_opaque(hwnd)?;
+        // After make_opaque: before it, a layered window has no surface yet
+        // and Windows refuses with "not enough memory" (0x80070008).
         if hidden_from_capture && !window.exclude_from_capture() {
             return Err(windows::core::Error::from_thread());
         }
-        show_opaque(hwnd)?;
+        show(hwnd);
         Ok(window)
     }
 
@@ -153,15 +157,17 @@ impl OutputWindow {
 const CLICK_THROUGH: WINDOW_EX_STYLE =
     WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0);
 
-/// Shows a layered window without activating it. A layered window is
-/// invisible until it gets attributes: fully opaque, we only want the
-/// click-through, not see-through.
-fn show_opaque(hwnd: HWND) -> Result<()> {
+/// A layered window is invisible until it gets attributes: fully opaque,
+/// we only want the click-through, not see-through.
+fn make_opaque(hwnd: HWND) -> Result<()> {
     // SAFETY: `hwnd` is a window this thread just created.
-    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
-    // SAFETY: as above. The return value is the previous visibility.
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
+}
+
+/// Shows the window without activating it.
+fn show(hwnd: HWND) {
+    // SAFETY: `hwnd` is a window this thread just created. The return value is the previous visibility.
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    Ok(())
 }
 
 /// Registers our window class (once) and creates a window. `r` holds x, y,
@@ -218,4 +224,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
     // SAFETY: forwarding the unchanged arguments Windows passed to us.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputWindow;
+    use crate::capture::TargetWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    /// The screen-capture overlay can be created hidden from capture
+    /// (#108: it failed with 0x80070008 when asked before the window was
+    /// made opaque). Flashes a black full-screen window, and needs a
+    /// desktop session: `cargo test -p xrender-gpu overlay_hidden --
+    /// --ignored`
+    #[test]
+    #[ignore = "opens a full-screen window"]
+    fn overlay_hidden_from_capture() {
+        // SAFETY: plain call, no arguments.
+        let desktop = TargetWindow(unsafe { GetDesktopWindow() });
+        let w = OutputWindow::overlay("XRender test", desktop, true);
+        assert!(w.is_ok(), "{:?}", w.err());
+    }
 }
