@@ -620,6 +620,19 @@ The pieces, all in `crates/gpu`:
   half an output pixel. 1280x720 is unchanged (1.45 ms). The bicubic pass
   at 1080p costs 0.21 ms (`bench_bicubic`). Test: the pan at twice the
   size, searched at half size, still lands the in-between frame.
+  **Still pixels** (#110): a HUD shares its 8x8 blocks with the world
+  behind it, so the block vector dragged it along with a pan and it
+  flickered between the real frames. `fg_warp` now keeps a pixel where it
+  is when it is the same in both frames (summed RGB difference under
+  6/255) and at least 3 of its 8 neighbours are too (so a moving pixel
+  that matches by chance doesn't become a lone dot). A moving pixel whose
+  sample in one frame lands on such a still pixel uses only the other
+  frame's sample, because the HUD is in front of the world there. Cost:
+  1920x1080 1.09 ms (was 1.01), 1280x720 1.50 ms (was 1.47;
+  `bench_motion`). Test: a text-like still HUD on the 120 x 32 px pan.
+  Before, 2840 of its 3200 pixels came out wrong; now none do, and the
+  world away from it is over 40 dB. Still open: the world showing through
+  the gaps in dense text, since the HUD pulls those blocks' vectors to 0.
   Tests on WARP: a 120 x 32 px pan (past the 1/4-size window, so only the
   camera guess finds it) gives the right vectors on 95% of inner blocks and
   a middle frame over 40 dB and 15 dB above the mix; still frames give zero
