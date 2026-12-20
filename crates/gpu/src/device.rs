@@ -114,6 +114,14 @@ impl Gpu {
         self.debug_layer
     }
 
+    /// Why Windows took the device away (driver reset, GPU hang, ...), or
+    /// None while it still works. A removed device fails every later call,
+    /// and captures made with it never deliver frames (#96).
+    pub fn removed_reason(&self) -> Option<crate::Error> {
+        // SAFETY: plain COM getter on our live device.
+        unsafe { self.device.GetDeviceRemovedReason() }.err()
+    }
+
     /// Dedicated video memory (on the graphics card): (used by this process,
     /// budget Windows currently gives it), in bytes, from DXGI. The budget
     /// shrinks when other programs (the game) need memory; staying under it

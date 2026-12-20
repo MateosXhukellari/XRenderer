@@ -53,6 +53,50 @@ pub const USAGE: &str =
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
+/// After the game comes back, how long to wait for a frame before
+/// restarting the capture (#96).
+const RESTART_AFTER: Duration = Duration::from_secs(1);
+/// ... and before rebuilding everything (device, capture, window): in
+/// Sekiro a fresh capture on the same device stayed empty for minutes while
+/// a new process captured the game at once.
+const REBUILD_AFTER: Duration = Duration::from_secs(3);
+
+/// How a run ended.
+pub enum Outcome {
+    /// Finished; false if `--soak` saw memory grow (#20).
+    Done(bool),
+    /// No frames after the game came back even with new captures: start
+    /// again with a new device (#96).
+    Rebuild,
+}
+
+/// Whether the game is "away": minimized (#96), or, for the overlay,
+/// another program has the keyboard (#115). The overlay covers the whole
+/// monitor and stays on top, so it would hide the window the player
+/// switched to behind a stale picture. Windows of the game's own process
+/// (its dialogs and popups) count as the game. `foreground` is the process
+/// id owning the foreground window, None for the moment of a switch when no
+/// window has the keyboard: then nothing changes.
+fn game_away(
+    minimized: bool,
+    windowed: bool,
+    foreground: Option<u32>,
+    game: u32,
+    was_away: bool,
+) -> bool {
+    if minimized {
+        return true;
+    }
+    if windowed {
+        // A normal window: the player can move it or put others on top.
+        return false;
+    }
+    match foreground {
+        Some(pid) => pid != game,
+        None => was_away,
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub window: String,
@@ -276,9 +320,8 @@ fn scaled(size: (u32, u32), factor: f32) -> (u32, u32) {
     (s(size.0), s(size.1))
 }
 
-/// Runs until the window closes, Ctrl+C or `--seconds`. Returns false when
-/// `--soak` was given and memory grew (#20).
-pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
+/// Runs until the window closes, Ctrl+C or `--seconds`. See [`Outcome`].
+pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     set_dpi_aware();
     // Ctrl+C ends the loop instead of the process, so the cursor is always
     // given back (#85) and the summary is printed.
@@ -422,6 +465,15 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
     // Timestamped lines for unusual events: frame gaps, stalls, focus (#72).
     let mut watch = Watch::new(started);
     watch.title(Instant::now(), &args.window, target);
+    // While the game is away (minimized or another program in front,
+    // #96/#115) the overlay is hidden and nothing is presented.
+    let game_pid = target.process_id();
+    let mut away = false;
+    // Since the game came back, until its first new frame is shown: the
+    // overlay stays hidden meanwhile, so it never shows a stale picture.
+    let mut waiting_since: Option<Instant> = None;
+    let mut last_restart = Instant::now();
+    let mut rebuild = false;
 
     loop {
         let pass_start = Instant::now();
@@ -436,7 +488,83 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             break;
         }
         watch.windows(Instant::now(), target);
-        if !slot {
+        let now_away = game_away(
+            target.is_minimized(),
+            args.windowed,
+            TargetWindow::foreground().map(|w| w.process_id()),
+            game_pid,
+            away,
+        );
+        if now_away != away {
+            away = now_away;
+            if away && !args.windowed {
+                window.set_visible(false);
+            }
+            // Shown again with the first new frame (below), not now.
+            waiting_since = (!away).then(Instant::now);
+            // Frames from before and after the gap must not be mixed.
+            presenter.forget_previous();
+            slot = false;
+            let why = if target.is_minimized() {
+                "minimized"
+            } else {
+                "another window has the keyboard"
+            };
+            println!(
+                "[{:>8.3} s] game {}",
+                started.elapsed().as_secs_f64(),
+                match (away, args.windowed) {
+                    (true, false) => format!("away ({why}): overlay hidden until it is back"),
+                    (true, true) => format!("away ({why}): nothing shown until it is back"),
+                    (false, false) => "back: overlay returns with its first new frame".into(),
+                    (false, true) => "back".into(),
+                }
+            );
+        }
+        // After a restore, WGC sometimes sends nothing more (seen in Sekiro
+        // on 2026-12-17): start a fresh capture session, once a second,
+        // until frames come; after 3 s, rebuild everything.
+        if let Some(since) = waiting_since
+            && since.elapsed() >= REBUILD_AFTER
+        {
+            let device = match gpu.removed_reason() {
+                Some(e) => format!("the D3D device was removed: {e}"),
+                None => "the D3D device still reports OK".to_string(),
+            };
+            println!(
+                "[{:>8.3} s] still no frame {} ms after the game came back ({device}): rebuilding device, capture and window",
+                started.elapsed().as_secs_f64(),
+                since.elapsed().as_millis()
+            );
+            rebuild = true;
+            break;
+        }
+        if let Some(since) = waiting_since
+            && since.elapsed() >= RESTART_AFTER
+            && last_restart.elapsed() >= RESTART_AFTER
+        {
+            last_restart = Instant::now();
+            match WindowCapture::new(&gpu, target) {
+                Ok(c) => {
+                    capture = c;
+                    println!(
+                        "[{:>8.3} s] no frame for {} ms since the game came back: capture restarted",
+                        started.elapsed().as_secs_f64(),
+                        since.elapsed().as_millis()
+                    );
+                }
+                Err(e) => println!(
+                    "[{:>8.3} s] capture restart failed: {e}",
+                    started.elapsed().as_secs_f64()
+                ),
+            }
+        }
+        if away {
+            // Nothing to show. Wait for a frame (or 20 ms) and keep pulling
+            // them below, so WGC's queue can't fill up and stall, and the
+            // repeat check keeps comparing neighbours.
+            capture.wait_for_frame(Duration::from_millis(20));
+        } else if !slot {
             let t = Instant::now();
             // A short timeout keeps the window responsive if nothing shows.
             // With the repeat check, an arriving frame wakes the loop too,
@@ -477,7 +605,7 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
         // With the repeat check, frames are pulled (and their check
         // submitted) as they arrive; otherwise only when a slot is free.
         // Not while holding: the held frame is the one in `capture`.
-        if !presenter.holding() && (slot || repeats.is_some()) {
+        if !presenter.holding() && (slot || repeats.is_some() || away) {
             let t = Instant::now();
             let latest = capture.latest_frame()?;
             pass.capture = t.elapsed();
@@ -570,6 +698,16 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
                     stats.presented += 1;
                     stats.game += 1;
                     slot = false;
+                    if let Some(since) = waiting_since.take() {
+                        if !args.windowed {
+                            window.set_visible(true);
+                        }
+                        println!(
+                            "[{:>8.3} s] first frame {} ms after the game came back: overlay shown",
+                            started.elapsed().as_secs_f64(),
+                            since.elapsed().as_millis()
+                        );
+                    }
                 }
                 // Nothing new (a static window sends no frames): keep the
                 // slot and sleep until a frame comes, instead of spinning.
@@ -673,12 +811,17 @@ pub fn run(args: &Args) -> Result<bool, Box<dyn Error>> {
             );
         }
     }
-    Ok(!(args.soak && matches!(verdict, Verdict::Done { .. }) && !verdict.flat()))
+    if rebuild {
+        return Ok(Outcome::Rebuild);
+    }
+    Ok(Outcome::Done(
+        !(args.soak && matches!(verdict, Verdict::Done { .. }) && !verdict.flat()),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, scaled};
+    use super::{Args, game_away, scaled};
     use xrender_gpu::FrameGenMode;
 
     fn parse(a: &[&str]) -> Result<Args, String> {
@@ -758,5 +901,22 @@ mod tests {
         assert_eq!(scaled((1280, 720), 1.5), (1920, 1080));
         assert_eq!(scaled((960, 540), 2.0), (1920, 1080));
         assert_eq!(scaled((0, 0), 2.0), (1, 1));
+    }
+
+    #[test]
+    fn away_when_minimized_or_another_program_has_the_keyboard() {
+        let game = 100;
+        // Minimized: away, overlay or not (#96).
+        assert!(game_away(true, false, Some(game), game, false));
+        assert!(game_away(true, true, Some(game), game, false));
+        // Overlay, another program in front (#115).
+        assert!(game_away(false, false, Some(7), game, false));
+        // The game, or one of its own popups, in front.
+        assert!(!game_away(false, false, Some(game), game, true));
+        // No window has the keyboard (mid-switch): keep the last state.
+        assert!(game_away(false, false, None, game, true));
+        assert!(!game_away(false, false, None, game, false));
+        // --windowed is a normal window: only minimizing counts.
+        assert!(!game_away(false, true, Some(7), game, false));
     }
 }
