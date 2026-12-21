@@ -39,6 +39,7 @@ LR frame (what the game renders)
 | `scripts/`: check and setup scripts | Working (`setup.ps1` pending a Windows run, #29) |
 | `crates/runtime`: capture, upscale, present | Captures a window, upscales it with the model (`--pack`, #14) or bicubic (#13), presents it |
 | `crates/gpu`: D3D11, WGC and swap-chain wrappers | Spike-quality (#10); hardened in #11/#12 |
+| `apps/gui`: settings app | Starts, stops and shows the runtime (#24) |
 | `crates/registry`: pack server | Placeholder (#21) |
 | `shaders/`: HLSL | `bicubic.hlsl` (#13), `conv.hlsl` + `compose.hlsl` (#14) |
 | `training/xrender_train/capture.py`: paired Sekiro screenshots | Working on Windows (#7, #40) |
@@ -709,6 +710,32 @@ The `windows` crate's COM types release themselves on drop, so they are the
 RAII wrappers CLAUDE.md asks for. `runtime/src/spike.rs` is safe code only.
 Not done yet: the network in fp16 (#14, #67).
 
+### 5.2 The settings app (`apps/gui`, #24)
+
+A small Tauri window (a Rust program whose page is HTML, shown by Windows'
+own WebView2) that does what the command line does. The page is plain HTML,
+CSS and JavaScript in `ui/`, built into the exe: no npm, no dev server.
+
+The runtime stays a separate process. The two meet in three places:
+
+- **Start** (`app.rs`): runs `xrender-runtime.exe` from the app's own folder
+  with the arguments `settings.rs` makes. Its output goes to
+  `%LOCALAPPDATA%\io.github.mateosxhukellari.xrender\run.log`, next to
+  `settings.json`. A file and not a pipe: a pipe breaks when the app closes,
+  and the runtime must outlive it.
+- **Stats** (`log.rs`): reads what the log gained, twice a second, and turns
+  the once-a-second stats line into numbers. `parse_stats` must match the
+  line printed in `spike.rs`.
+- **Stop** (`gpu/src/remote.rs`): the runtime owns a named Windows event, a
+  flag other programs can open by name. That it exists means "running";
+  setting it ends the loop like Ctrl+C. The app has no unsafe code, so it
+  asks through the runtime's one-word commands: `--stop`, `--status` and
+  `--list-windows` (they also work from a terminal). So an app opened again
+  finds and stops a runtime it didn't start.
+
+Tauri is a Windows-only dependency here, so Linux still builds the workspace
+without WebKitGTK; the plain logic is tested on both.
+
 ## 6. Scripts and environment
 
 ### CI (`.github/workflows/ci.yml`, #23)
@@ -801,6 +828,8 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `gpu/src/repeat.rs` unit test | On WARP, seven submits before any answer is read come back in order with their timestamps (past the 4 readback buffers). |
 | `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; fine texture moved by half pixels stays sharp; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
+| `gpu/src/remote.rs` unit tests | A stop signal reaches the listener by name, there is nothing to stop before it listens, and listed window titles are unique and not empty. |
+| `apps/gui` unit tests | Settings become the right runtime arguments (and old settings files load), real stats lines parse, and the log reader follows a growing file, a cut line and a new run. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
 | `pack/src/lib.rs` unit tests | fp16 decoding and sha256. |
