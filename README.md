@@ -82,9 +82,12 @@ python -m xrender_train.capture --out ..\data\sekiro --slug my-scene  # Windows:
 ### Running XRender
 
 ```powershell
-cargo build --release -p xrender-runtime -p xrender-gui
-.\target\release\xrender-gui.exe
+.\scripts\package.ps1        # builds dist\XRender\
 ```
+
+Then double-click `dist\XRender\XRender.exe`. The folder holds everything the
+app needs and can be moved; keep its files together. Run the script again
+after pulling changes.
 
 Pick the game's window, choose the options and press Start. Closing the
 settings app leaves the upscaler running; open it again to stop it. If the

@@ -763,6 +763,14 @@ Runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -D
 warnings` and `cargo test --workspace`, and stops at the first failure.
 Passing it is the bar for every change.
 
+### `scripts/package.ps1`
+
+Builds the runtime and the settings app and copies them, with the model
+packs, into `dist/XRender/` (gitignored). `XRender.exe` there is the app
+(`xrender-gui.exe` renamed); it looks for `xrender-runtime.exe` and
+`packs/` next to itself, so the folder works from anywhere. `-SkipBuild`
+packages the last release build. A signed installer is #25.
+
 ### `training/requirements-torch.txt`
 
 **The one place** the torch version (2.15.0) and wheel index (`cu132`, the
