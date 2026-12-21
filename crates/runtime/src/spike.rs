@@ -329,6 +329,10 @@ struct Stats {
     /// Captured frames skipped because they repeated the previous picture
     /// (games that hand Windows each frame twice; frame generation only).
     repeats: u32,
+    /// Game frames that came a refresh or more early or late (#109).
+    off_beat: u32,
+    /// Refreshes on which no new picture was shown (#109).
+    missed: u32,
     /// CPU wait for the repeat check's answer from the GPU.
     repeat_wait: Timing,
     /// CPU time of upscale + Present. Both only queue GPU work, so this is
@@ -347,6 +351,8 @@ impl Stats {
         self.game += other.game;
         self.generated += other.generated;
         self.repeats += other.repeats;
+        self.off_beat += other.off_beat;
+        self.missed += other.missed;
         self.repeat_wait.merge(other.repeat_wait);
         self.present_cpu.merge(other.present_cpu);
         self.upscale_gpu.merge(other.upscale_gpu);
@@ -374,8 +380,8 @@ impl std::fmt::Display for FrameGen {
         };
         write!(
             f,
-            " | game {} fps, generated {share:.0}%, repeats {} (check {})",
-            s.game, s.repeats, s.repeat_wait
+            " | game {} fps, generated {share:.0}%, repeats {} (check {}), uneven game frames {}, missed refreshes {}",
+            s.game, s.repeats, s.repeat_wait, s.off_beat, s.missed
         )
     }
 }
@@ -786,6 +792,11 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                         println!("resized: {}x{}", size.0, size.1);
                         presenter.forget_previous();
                     }
+                    if let (Some(c), Some(r)) = (frame.captured(), refresh)
+                        && cadence.off_beat(c, r)
+                    {
+                        stats.off_beat += 1;
+                    }
                     let continuous = frame.captured().is_some_and(|c| cadence.push(c));
                     let generate = args.framegen.is_some()
                         && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
@@ -843,6 +854,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             stats.added.add(d);
             watch.latency(Instant::now(), d);
         }
+        stats.missed += presenter.take_missed();
         if let Some(d) = presenter.upscale_gpu_time(&gpu) {
             stats.upscale_gpu.add(d);
         }
@@ -894,6 +906,10 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
         println!(
             "frame generation: {} game frames, {} generated ({} shown in all), {} repeated captures skipped (check wait {})",
             total.game, total.generated, total.presented, total.repeats, total.repeat_wait
+        );
+        println!(
+            "pacing: {} game frames came unevenly, {} refreshes showed no new picture",
+            total.off_beat, total.missed
         );
     }
     println!(
