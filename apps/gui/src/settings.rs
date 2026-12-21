@@ -1,0 +1,134 @@
+//! What the player picked, and the runtime arguments it stands for.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Exact title of the game's window.
+    pub window: String,
+    /// Folder name under `packs/`; None upscales with bicubic.
+    pub pack: Option<String>,
+    pub compare: bool,
+    pub framegen: bool,
+    /// Output in a normal window instead of over the game.
+    pub windowed: bool,
+    pub scale: f32,
+    pub border: bool,
+    pub cursor: bool,
+}
+
+impl Default for Settings {
+    /// The runtime's own defaults, but no game yet.
+    fn default() -> Self {
+        Self {
+            window: String::new(),
+            pack: None,
+            compare: false,
+            framegen: false,
+            windowed: false,
+            scale: 1.5,
+            border: true,
+            cursor: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The command line for `xrender-runtime`.
+    pub fn args(&self, packs: &Path) -> Vec<String> {
+        let mut args = vec!["--window".to_string(), self.window.clone()];
+        if let Some(pack) = &self.pack {
+            args.push("--pack".into());
+            args.push(packs.join(pack).to_string_lossy().into_owned());
+            if self.compare {
+                args.push("--compare".into());
+            }
+        }
+        if self.framegen {
+            args.push("--framegen".into());
+        }
+        if self.windowed {
+            args.extend([
+                "--windowed".into(),
+                "--scale".into(),
+                self.scale.to_string(),
+            ]);
+        }
+        if !self.border {
+            args.push("--no-border".into());
+        }
+        if !self.cursor {
+            args.push("--no-cursor".into());
+        }
+        args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_add_only_the_window() {
+        let s = Settings {
+            window: "MONSTER HUNTER: WORLD(421810)".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.args(Path::new("packs")),
+            ["--window", "MONSTER HUNTER: WORLD(421810)"]
+        );
+    }
+
+    #[test]
+    fn every_option() {
+        let s = Settings {
+            window: "Game".into(),
+            pack: Some("m".into()),
+            compare: true,
+            framegen: true,
+            windowed: true,
+            scale: 2.0,
+            border: false,
+            cursor: false,
+        };
+        let pack = Path::new("packs").join("m");
+        assert_eq!(
+            s.args(Path::new("packs")),
+            [
+                "--window",
+                "Game",
+                "--pack",
+                pack.to_str().unwrap(),
+                "--compare",
+                "--framegen",
+                "--windowed",
+                "--scale",
+                "2",
+                "--no-border",
+                "--no-cursor"
+            ]
+        );
+    }
+
+    #[test]
+    fn compare_needs_a_pack() {
+        // The runtime refuses --compare without --pack.
+        let s = Settings {
+            window: "Game".into(),
+            compare: true,
+            ..Default::default()
+        };
+        assert!(!s.args(Path::new("packs")).contains(&"--compare".into()));
+    }
+
+    #[test]
+    fn old_or_partial_files_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"window":"G","gone":1}"#).unwrap();
+        assert_eq!(s.window, "G");
+        assert!(s.border);
+    }
+}

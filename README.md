@@ -79,7 +79,23 @@ python -m xrender_train.train --data ..\data\sekiro --save runs\m.pt  # real pai
 python -m xrender_train.capture --out ..\data\sekiro --slug my-scene  # Windows: F9 capture session for LR/HR pairs (#7)
 ```
 
-Run (placeholder): `cargo run -p xrender-runtime` prints "not implemented yet".
+### Running XRender
+
+```powershell
+cargo build --release -p xrender-runtime -p xrender-gui
+.\target\release\xrender-gui.exe
+```
+
+Pick the game's window, choose the options and press Start. Closing the
+settings app leaves the upscaler running; open it again to stop it. If the
+game runs as administrator, start the settings app as administrator too.
+
+The app only runs `xrender-runtime.exe` for you. The same from a terminal
+(`--help` lists every option):
+
+```powershell
+.\target\release\xrender-runtime.exe --window "Exact window title" --framegen
+```
 
 ## Linux (optional)
 

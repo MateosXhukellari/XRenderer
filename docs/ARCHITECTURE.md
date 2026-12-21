@@ -48,7 +48,7 @@ game window ─> ingest ─> upscaler ─> present ─> borderless output window
 | GPU wrappers | `crates/gpu` | The only crate with `unsafe`. Uses RAII for D3D objects. |
 | Pack parsing | `crates/pack` | Shared by the runtime and the registry. |
 | Registry | `crates/registry` | axum. Serves signed packs. |
-| Settings app | `apps/gui` (later) | Tauri. Talks to the runtime over local IPC, never in the render path. |
+| Settings app | `apps/gui` | Tauri. Starts the runtime as its own process, stops it through a named Windows event and reads its stats from a log file. Never in the render path. |
 | Training | `training/` | Python. Offline only. |
 
 The pack format (`docs/PACK_FORMAT.md`) and the shaders (`shaders/`) must not
