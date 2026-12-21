@@ -199,10 +199,10 @@ impl FrameHistory {
         self.filled == 2
     }
 
-    /// Forgets the older frame (e.g. after a resize or a long pause, when
-    /// mixing it with the next one would show something stale).
+    /// Forgets the frames so far (e.g. after a resize or a long pause, when
+    /// mixing one with the next would show something stale).
     pub(crate) fn reset(&mut self) {
-        self.filled = self.filled.min(1);
+        self.filled = 0;
     }
 
     /// Writes the frame halfway between the previous and the newest frame
@@ -318,6 +318,10 @@ mod tests {
                 .all(|p| *p == [0, 0, 255, 255])
         );
         hist.reset();
+        assert!(!hist.has_pair());
+        // The first frame after a pause has nothing to be mixed with.
+        up.run(&gpu, &blue, (1, 1), hist.incoming().0, (w, h));
+        hist.push();
         assert!(!hist.has_pair());
     }
 
