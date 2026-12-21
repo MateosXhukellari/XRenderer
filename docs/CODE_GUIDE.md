@@ -758,6 +758,15 @@ The runtime stays a separate process. The two meet in three places:
 Tauri is a Windows-only dependency here, so Linux still builds the workspace
 without WebKitGTK; the plain logic is tested on both.
 
+### 5.3 Pacing counters (#109)
+
+With `--framegen` the stats line ends with two counters that tell a laggy
+feel apart. **Uneven game frames**: the game's own frames came a refresh or
+more early or late (`Cadence::off_beat`), so its motion jumps even if we
+show every frame on time. **Missed refreshes**: the screen kept the old
+picture although a new one was due (DXGI's refresh count against its
+present count, `missed_refreshes`): the game paused, or we were late.
+
 ## 6. Scripts and environment
 
 ### CI (`.github/workflows/ci.yml`, #23)

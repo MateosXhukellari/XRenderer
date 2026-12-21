@@ -145,6 +145,23 @@ pub struct Presenter {
     /// A real frame held back behind a generated one: its WGC time (None
     /// if it has none). Shown by `present_held`.
     held: Option<Option<i64>>,
+    /// DXGI's (presents shown, refreshes passed) at the last look, and the
+    /// refreshes without a new picture counted since (#109).
+    shown: Option<(u32, u32)>,
+    missed: u32,
+}
+
+/// Refreshes that went by without a new picture between two readings of
+/// (presents shown, refresh of the last one). The counters wrap. Before the
+/// first present DXGI gives refresh 0, not the real count: nothing to
+/// compare with yet.
+fn missed_refreshes(before: (u32, u32), now: (u32, u32)) -> u32 {
+    if before.1 == 0 {
+        return 0;
+    }
+    let presents = now.0.wrapping_sub(before.0);
+    let refreshes = now.1.wrapping_sub(before.1);
+    refreshes.saturating_sub(presents)
 }
 
 impl Presenter {
@@ -219,6 +236,8 @@ impl Presenter {
             comparing: false,
             history: None,
             held: None,
+            shown: None,
+            missed: 0,
         })
     }
 
@@ -303,6 +322,7 @@ impl Presenter {
     /// held-back real frame, which would be stale by then.
     pub fn forget_previous(&mut self) {
         self.held = None;
+        self.shown = None;
         if let Some(h) = &mut self.history {
             h.reset();
         }
@@ -462,6 +482,14 @@ impl Presenter {
         Ok(())
     }
 
+    /// Refreshes since the last call on which the screen kept the picture
+    /// before (#109). With frame generation every refresh should get a new
+    /// one, so each of these is a visible hitch. Counted by
+    /// [`Presenter::displayed_latency`].
+    pub fn take_missed(&mut self) -> u32 {
+        std::mem::take(&mut self.missed)
+    }
+
     /// GPU time of an upscale pass that finished since the last call, if
     /// its result has arrived (usually a frame or two late). Never waits.
     pub fn upscale_gpu_time(&mut self, gpu: &Gpu) -> Option<Duration> {
@@ -477,6 +505,10 @@ impl Presenter {
         // (e.g. "disjoint") until the first frame is shown, or after a mode
         // change; we just skip those times.
         unsafe { self.swap_chain.GetFrameStatistics(&mut stats) }.ok()?;
+        let now = (stats.PresentCount, stats.PresentRefreshCount);
+        if let Some(before) = self.shown.replace(now) {
+            self.missed += missed_refreshes(before, now);
+        }
         let slot = self
             .in_flight
             .iter_mut()
@@ -505,8 +537,19 @@ impl Drop for Presenter {
 
 #[cfg(test)]
 mod tests {
-    use super::{border_rects, border_thickness, from_100ns};
+    use super::{border_rects, border_thickness, from_100ns, missed_refreshes};
     use std::time::Duration;
+
+    #[test]
+    fn counts_refreshes_without_a_new_picture() {
+        assert_eq!(missed_refreshes((10, 500), (13, 503)), 0);
+        assert_eq!(missed_refreshes((10, 500), (13, 505)), 2);
+        assert_eq!(missed_refreshes((10, 500), (10, 500)), 0);
+        // Nothing shown yet at the first look.
+        assert_eq!(missed_refreshes((0, 0), (1, 1_258_292)), 0);
+        // The counters wrap around.
+        assert_eq!(missed_refreshes((u32::MAX, u32::MAX), (1, 2)), 1);
+    }
 
     #[test]
     fn border_covers_the_edges_without_overlap() {

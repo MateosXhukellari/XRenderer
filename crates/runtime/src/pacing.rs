@@ -39,6 +39,17 @@ impl Cadence {
         }
     }
 
+    /// Whether a game frame captured at `t` comes off the beat: more than
+    /// half a refresh earlier or later than the usual interval after the
+    /// one before (#109). Ask before [`Cadence::push`]. False until the
+    /// rate is known.
+    pub fn off_beat(&self, t: i64, refresh: Duration) -> bool {
+        let half = refresh.as_nanos() as i64 / 200;
+        self.last
+            .zip(self.interval())
+            .is_some_and(|(last, usual)| ((t - last) - usual).abs() > half)
+    }
+
     /// Records a new game frame captured at `t` (100 ns units). Returns
     /// false when it follows a gap: more than three frame intervals (or
     /// over 100 ms before the rate is known) since the last one, e.g. after
@@ -113,6 +124,18 @@ mod tests {
         feed(&mut c, 4 * 333_333, 333_333, 1);
         assert_eq!(c.interval(), Some(333_333));
         assert!((c.fps().unwrap() - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn off_beat_frames() {
+        let refresh = Duration::from_nanos(16_666_667);
+        let mut c = Cadence::new();
+        assert!(!c.off_beat(0, refresh)); // rate unknown
+        let last = feed(&mut c, 0, 333_333, 10) - 333_333;
+        assert!(!c.off_beat(last + 333_333, refresh));
+        assert!(!c.off_beat(last + 340_000, refresh)); // timer noise
+        assert!(c.off_beat(last + 500_000, refresh)); // a refresh late
+        assert!(c.off_beat(last + 166_667, refresh)); // a refresh early
     }
 
     #[test]
