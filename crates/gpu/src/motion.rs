@@ -800,6 +800,63 @@ mod tests {
         assert!(world > 40.0, "world {world:.1} dB");
     }
 
+    /// How much fine detail an image has: the mean squared difference
+    /// between a pixel and its 4 neighbours' average (green channel).
+    fn detail(px: impl Fn(u32, u32) -> f64, w: u32, h: u32, border: u32) -> f64 {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for y in border..h - border {
+            for x in border..w - border {
+                let around = px(x - 1, y) + px(x + 1, y) + px(x, y - 1) + px(x, y + 1);
+                sum += (px(x, y) - around / 4.0).powi(2);
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    /// Fine texture keeps its sharpness when the motion lands between
+    /// pixels (#110): an in-between frame softer than the real ones around
+    /// it flickers. The frames are 2x2 averages of a pattern twice the
+    /// size, so an odd shift there is an exact half pixel here (WARP).
+    #[test]
+    fn fine_texture_stays_sharp_between_pixels() {
+        let gpu = Gpu::warp().unwrap();
+        let (w, h) = (640u32, 640u32);
+        // 6 px features at twice the size: 3 px here.
+        let shrunk = |shift: (i32, i32)| -> Vec<u8> {
+            let big = frame(2 * w, 2 * h, shift);
+            let at = |x: u32, y: u32, c: u32| big[((y * 2 * w + x) * 4 + c) as usize] as u32;
+            let mut v = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..4 {
+                        let (x, y) = (2 * x, 2 * y);
+                        let sum =
+                            at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c);
+                        v.push(((sum + 2) / 4) as u8);
+                    }
+                }
+            }
+            v
+        };
+        // Half-motion (10.5, 4.5) px.
+        let mid = shrunk((21, 9));
+        let (_t0, s0) = rgba_src(&gpu, w, h, &shrunk((0, 0)));
+        let (_t1, s1) = rgba_src(&gpu, w, h, &shrunk((42, 18)));
+        let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+        let (out, out_uav) = rgba_texture(&gpu, w, h);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        let got = read_rgba(&gpu, &out, w, h);
+
+        let i = |x: u32, y: u32| (y * w + x) as usize;
+        let kept = detail(|x, y| got[i(x, y)][1] as f64, w, h, 60)
+            / detail(|x, y| mid[i(x, y) * 4 + 1] as f64, w, h, 60);
+        let q = psnr_inner(&got, &mid, w, h, 60);
+        println!("detail kept {:.0}%, {q:.1} dB", 100.0 * kept);
+        assert!(kept > 0.75, "only {:.0}% of the detail kept", 100.0 * kept);
+        assert!(q > 30.0, "{q:.1} dB");
+    }
+
     /// Still frames give zero vectors and the frame itself (WARP).
     #[test]
     fn still_frames_stay_still() {
