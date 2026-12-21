@@ -13,6 +13,12 @@
 // The still pixels also hide the world behind them: when a moving pixel's
 // sample in one frame lands on a still one (the HUD), only the other
 // frame's sample is used, so the HUD leaves no ghost on the world.
+//
+// Sharp sampling (#110): motion rarely lands on whole pixels, and reading
+// between pixels with the plain bilinear filter blurs fine texture. Real
+// frames are not blurred, so while the camera moved, textures switched
+// between sharp and soft on every refresh: flicker. `sharp_at` reads with
+// a bicubic filter instead, which keeps about twice the fine detail.
 #include "fg_common.hlsli"
 
 Texture2D<float4> prev : register(t0);
@@ -28,6 +34,42 @@ static const float STILL_DIFF = 6.0 / 255.0;
 // stroke 2 px wide (1 px at the game's resolution, upscaled 2x) has 3 or
 // more; a lone chance match in moving texture has almost never 3.
 static const int STILL_NEIGHBOURS = 3;
+
+// Bicubic strength. -0.5 is Catmull-Rom; -1 keeps more detail and was still
+// closer to the true frame than bilinear in every case measured (#110).
+static const float CUBIC = -1.0;
+
+// `t` at position `pos` (in pixels), sharply. 9 bilinear reads instead of 16
+// plain ones: the two middle columns (and rows) have positive weights, so
+// one read placed between them gives both. The result is clamped to the
+// 2x2 pixels around `pos`: without that, a filter this sharp draws bright
+// and dark halos along hard edges.
+float3 sharp_at(Texture2D<float4> t, float2 pos)
+{
+    float2 texel = 1.0 / float2(size);
+    float2 c = floor(pos - 0.5) + 0.5; // centre of the pixel up and left
+    float2 f = pos - c;
+    float2 g = 1.0 - f;
+    float2 w0 = CUBIC * f * g * g;
+    float2 w3 = CUBIC * g * f * f;
+    float2 w1 = ((CUBIC + 2.0) * f - (CUBIC + 3.0)) * f * f + 1.0;
+    float2 w12 = 1.0 - w0 - w3;
+    float2 at[3] = { (c - 1.0) * texel, (c + 1.0 - w1 / w12) * texel, (c + 2.0) * texel };
+    float2 w[3] = { w0, w12, w3 };
+    float3 sum = 0;
+    [unroll]
+    for (int y = 0; y < 3; y++)
+        [unroll]
+        for (int x = 0; x < 3; x++)
+            sum += w[x].x * w[y].y * t.SampleLevel(linear_clamp, float2(at[x].x, at[y].y), 0).rgb;
+    int2 last = int2(size) - 1;
+    int2 i = int2(floor(c));
+    float3 p00 = t.Load(int3(clamp(i, 0, last), 0)).rgb;
+    float3 p10 = t.Load(int3(clamp(i + int2(1, 0), 0, last), 0)).rgb;
+    float3 p01 = t.Load(int3(clamp(i + int2(0, 1), 0, last), 0)).rgb;
+    float3 p11 = t.Load(int3(clamp(i + int2(1, 1), 0, last), 0)).rgb;
+    return clamp(sum, min(min(p00, p10), min(p01, p11)), max(max(p00, p10), max(p01, p11)));
+}
 
 float diff_at(int2 q)
 {
@@ -69,8 +111,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 p = float2(id.xy) + 0.5;
     float f = float(max(mul, 1));
     float2 v = f * vec.SampleLevel(linear_clamp, p / f / float2(blocks * BLOCK), 0);
-    float3 c0 = prev.SampleLevel(linear_clamp, (p - v) / float2(size), 0).rgb;
-    float3 c1 = next.SampleLevel(linear_clamp, (p + v) / float2(size), 0).rgb;
+    float3 c0 = sharp_at(prev, p - v);
+    float3 c1 = sharp_at(next, p + v);
     // Only moving pixels sample elsewhere; a still sample there is in front.
     bool hid0 = any(v != 0) && still_at(int2(floor(p - v)));
     bool hid1 = any(v != 0) && still_at(int2(floor(p + v)));

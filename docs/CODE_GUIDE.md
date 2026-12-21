@@ -633,6 +633,16 @@ The pieces, all in `crates/gpu`:
   Before, 2840 of its 3200 pixels came out wrong; now none do, and the
   world away from it is over 40 dB. Still open: the world showing through
   the gaps in dense text, since the HUD pulls those blocks' vectors to 0.
+  **Sharp sampling** (#110): motion rarely lands on whole pixels, and the
+  bilinear filter blurs what it reads between them. Real frames aren't
+  blurred, so in a camera move fine texture switched between sharp and
+  soft on every refresh. `sharp_at` in `fg_warp` reads with a bicubic
+  filter (strength -1, 9 reads), clamped to the 2x2 pixels around the
+  spot so hard edges get no halos. With exact motion on 20 Poly Haven
+  textures it keeps 57% of the finest detail (bilinear 32%) and is 1.1 dB
+  closer to the true frame. Cost: 1920x1080 1.36 ms (was 1.08), 1280x720
+  1.63 ms (was 1.49; `bench_motion`). Test: a fine pattern moved by half
+  pixels keeps its detail (62% before, 107% now).
   Tests on WARP: a 120 x 32 px pan (past the 1/4-size window, so only the
   camera guess finds it) gives the right vectors on 95% of inner blocks and
   a middle frame over 40 dB and 15 dB above the mix; still frames give zero
@@ -764,7 +774,7 @@ cfg gating) and runs clippy and tests for `xrender-pack` and
 | `gpu/src/framegen.rs` unit tests | On WARP the history mixes its two frames by `t`, copies the newest, replaces the oldest on the third push, and `reset` drops the older frame. |
 | `gpu/src/repeat.rs` unit test | On WARP the same picture twice is a repeat, one changed pixel on the grid is not, and a new size starts over. |
 | `gpu/src/repeat.rs` unit test | On WARP, seven submits before any answer is read come back in order with their timestamps (past the 4 readback buffers). |
-| `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
+| `gpu/src/motion.rs` unit tests | On WARP a fast pan gives the right block vectors and a middle frame far closer to the truth than the mix; still frames stay still; fine texture moved by half pixels stays sharp; level sizes; too small gives none. `bench_motion` (ignored) times it on the GPU. |
 | `runtime/src/pacing.rs` unit tests | The game's frame interval is the median of recent WGC gaps (outliers ignored), a pause breaks continuity and isn't learned from, and frames are generated only at 1.5 refreshes or more apart. |
 | `runtime/src/soak.rs` unit tests | No verdict before 3 minutes, growth during the warm-up minute doesn't count, steady RAM or VRAM growth fails while single spikes don't, and the growth allowance is max(4 MB, 2%). |
 | `gpu/src/cursor.rs` unit tests | The cursor position scales into the output (first/last pixel, 1.5x), positions outside the game draw nothing, and on WARP the Windows arrow cursor is converted and drawn inside its box and nowhere else. |
