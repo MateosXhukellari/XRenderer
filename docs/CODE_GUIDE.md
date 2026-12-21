@@ -489,8 +489,8 @@ The pieces, all in `crates/gpu`:
   changes size, WGC's frame pool is recreated too. WGC's `FrameArrived`
   sets an event, so the loop can sleep until a frame comes
   (`wait_for_frame`) instead of polling.
-- **`ScreenCapture`** (`duplication.rs`, #102, the default; `--capture
-  window` keeps WGC): DXGI Desktop Duplication of the monitor the game is
+- **`ScreenCapture`** (`duplication.rs`, #102, opt-in with `--capture
+  screen`; WGC is the default): DXGI Desktop Duplication of the monitor the game is
   on, cropped to the game's client area (`screen_box`, unit tests), so
   there is no WGC border on Windows 10. Our overlay hides itself from
   screen captures (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`,
