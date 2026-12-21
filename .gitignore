@@ -22,6 +22,9 @@ wandb/
 # Written by the Tauri build
 /apps/gui/gen/
 
+# Built by scripts/package.ps1 (contains model packs)
+/dist/
+
 # Compiled shaders (built from shaders/*.hlsl)
 *.cso
 *.dxil
