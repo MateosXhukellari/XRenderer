@@ -506,8 +506,8 @@ impl Drop for WindowCapture {
     }
 }
 
-/// The capture in use: the monitor with Desktop Duplication (default, #102)
-/// or the game's window with WGC (`--capture window`). Same calls for both.
+/// The capture in use: the game's window with WGC (default) or the monitor
+/// with Desktop Duplication (`--capture screen`, #102). Same calls for both.
 pub enum Capture {
     Screen(crate::ScreenCapture),
     Window(WindowCapture),
