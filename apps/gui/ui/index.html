@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XRender</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="main.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>XRender</h1>
+      <p id="state" class="state" role="status"><span class="dot"></span><span id="state-text">Stopped</span></p>
+    </header>
+
+    <main>
+      <form id="form">
+        <fieldset id="options">
+          <div class="field">
+            <label for="window">Game</label>
+            <div class="row">
+              <select id="window" required></select>
+              <button type="button" id="refresh" class="quiet">Refresh</button>
+            </div>
+            <p class="hint">Start the game first, in windowed or borderless mode.</p>
+          </div>
+
+          <div class="field">
+            <label for="pack">Upscaler</label>
+            <select id="pack"></select>
+          </div>
+
+          <label class="switch">
+            <span>
+              Frame generation
+              <small>Cap the game at half your refresh rate, such as 30 fps on 60 Hz, and turn off its motion blur.</small>
+            </span>
+            <input type="checkbox" id="framegen" />
+          </label>
+
+          <details>
+            <summary>More options</summary>
+            <label class="switch">
+              <span>Green frame <small>Shows that XRender is running.</small></span>
+              <input type="checkbox" id="border" />
+            </label>
+            <label class="switch">
+              <span>Match the mouse cursor <small>Keeps the cursor inside the game, so clicks land where it shows.</small></span>
+              <input type="checkbox" id="cursor" />
+            </label>
+            <label class="switch">
+              <span>Compare side by side <small>Left half bicubic, right half the model.</small></span>
+              <input type="checkbox" id="compare" />
+            </label>
+            <label class="switch">
+              <span>Show in a separate window <small>Instead of on top of the game.</small></span>
+              <input type="checkbox" id="windowed" />
+            </label>
+            <div class="field inline" id="scale-row">
+              <label for="scale">Window scale</label>
+              <input type="number" id="scale" min="1" max="4" step="0.1" required />
+            </div>
+          </details>
+        </fieldset>
+
+        <p id="error" class="error" role="alert" hidden></p>
+        <button type="submit" id="toggle" class="primary">Start</button>
+      </form>
+
+      <section id="stats" aria-label="Live stats" hidden>
+        <dl>
+          <div><dt>Shown</dt><dd id="s-fps"></dd></div>
+          <div><dt>Game</dt><dd id="s-game"></dd></div>
+          <div><dt>Added latency</dt><dd id="s-latency"></dd></div>
+          <div><dt>GPU time</dt><dd id="s-gpu"></dd></div>
+          <div><dt>VRAM</dt><dd id="s-vram"></dd></div>
+          <div><dt>RAM</dt><dd id="s-ram"></dd></div>
+        </dl>
+      </section>
+
+      <details id="log-box">
+        <summary>Log</summary>
+        <pre id="log" tabindex="0"></pre>
+      </details>
+    </main>
+  </body>
+</html>

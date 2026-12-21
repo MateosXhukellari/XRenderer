@@ -19,6 +19,9 @@ wandb/
 *.ckpt
 *.onnx
 
+# Written by the Tauri build
+/apps/gui/gen/
+
 # Compiled shaders (built from shaders/*.hlsl)
 *.cso
 *.dxil

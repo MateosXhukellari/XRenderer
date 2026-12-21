@@ -39,7 +39,7 @@ with little visible quality loss.
 - **Player PC, every frame**: ingest (window capture) -> upscaler (HLSL compute
   shaders, tiered models) -> present (borderless output window, frame pacing).
 - A **governor** watches frame time and VRAM and picks the quality tier.
-- The upscaler is its own process. A Tauri settings app (later, `apps/gui`)
+- The upscaler is its own process. A Tauri settings app (`apps/gui`)
   talks to it over local IPC and is **never in the render path**.
 
 See `docs/ARCHITECTURE.md`.
@@ -64,7 +64,7 @@ docs/            ARCHITECTURE, ROADMAP, DECISIONS, PACK_FORMAT.
 scripts/         Dev scripts (PowerShell first).
 data/            Training data (open images, built pairs). GITIGNORED.
 packs/           Model packs. GITIGNORED (except .gitkeep).
-apps/gui         Tauri settings app (added later).
+apps/gui         Tauri settings app: starts and stops the runtime (#24).
 ```
 
 ## Tech choices
