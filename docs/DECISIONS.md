@@ -182,6 +182,12 @@ expect a bigger model to rescue a weak result.
   match), so the hint is to turn motion blur off. Not done: generating at
   other points than halfway (45 -> 60 fps, or 3x), which uneven frame
   rates would need.
+- 2026-12-21: **Capture: WGC stays the default, Desktop Duplication is an
+  option** (`--capture screen`, #102). Desktop Duplication has no yellow
+  border on Windows 10 but adds about one refresh of latency: MHW capped at
+  30 fps with frame generation averaged 48-50 ms against about 30 ms with
+  WGC (same 1920x1080 client, 60 Hz). It also captures whatever covers the
+  game, because it sees the monitor and not the window.
 
 ### Rust vs C++20 runtime: spike findings (#10)
 The decision comes after the one-day spike (issue 10). Criteria: how painful

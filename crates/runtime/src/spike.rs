@@ -17,7 +17,7 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture screen|window] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -38,11 +38,12 @@ pub const USAGE: &str =
   --probe          print how hard the game's edges are, once a second (#75):
                    numbers only, nothing is saved. Compare with
                    `python -m xrender_train.edges`
-  --capture screen capture the game's monitor with Desktop Duplication and
-                   crop the game out of it (default, #102): no capture
-                   border. Needs the monitor on this GPU and an 8-bit desktop
   --capture window capture the game's window with Windows Graphics Capture
-                   (shows a yellow border on Windows 10)
+                   (default; shows a yellow border on Windows 10)
+  --capture screen capture the game's monitor with Desktop Duplication and
+                   crop the game out of it (#102): no capture border, but
+                   about one refresh more latency. Needs the monitor on
+                   this GPU and an 8-bit desktop
   --framegen       frame generation (#61): when the game runs well below
                    the monitor's refresh rate (e.g. capped at 30 fps on
                    60 Hz), show a frame between every two game frames,
@@ -144,7 +145,7 @@ impl Args {
             border: true,
             cursor: true,
             probe: false,
-            capture: CaptureMode::Screen,
+            capture: CaptureMode::Window,
             framegen: None,
             soak: false,
             debug: cfg!(debug_assertions),
@@ -901,6 +902,7 @@ mod tests {
         assert!(a.border);
         assert!(a.cursor);
         assert!(!a.probe);
+        assert_eq!(a.capture, CaptureMode::Window);
         assert!(a.framegen.is_none());
         assert!(!a.soak);
         assert_eq!(a.debug, cfg!(debug_assertions));
@@ -923,7 +925,7 @@ mod tests {
             "--no-cursor",
             "--probe",
             "--capture",
-            "window",
+            "screen",
             "--framegen",
             "--soak",
             "--no-debug",
@@ -941,7 +943,7 @@ mod tests {
                 border: false,
                 cursor: false,
                 probe: true,
-                capture: CaptureMode::Window,
+                capture: CaptureMode::Screen,
                 framegen: Some(FrameGenMode::Motion),
                 soak: true,
                 debug: false
