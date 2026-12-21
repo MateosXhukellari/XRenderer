@@ -26,8 +26,53 @@ mod watch;
 #[cfg(windows)]
 const MAX_REBUILDS: u32 = 20;
 
+/// The one-word commands for the settings app (#24) and scripts: they
+/// answer and exit. None if `arg` isn't one of them, else the exit code.
+#[cfg(windows)]
+fn command(arg: &str) -> Option<i32> {
+    use xrender_gpu::{StopResult, is_running, stop_running, window_titles};
+    let fail = |why: &str| {
+        eprintln!("xrender-runtime: {why}");
+        Some(1)
+    };
+    match arg {
+        "--list-windows" => match window_titles() {
+            Ok(titles) => {
+                for title in titles {
+                    println!("{title}");
+                }
+                Some(0)
+            }
+            Err(e) => fail(&format!("can't list the windows: {e}")),
+        },
+        "--status" => {
+            let running = is_running();
+            println!("{}", if running { "running" } else { "not running" });
+            Some(i32::from(!running))
+        }
+        "--stop" => match stop_running() {
+            Ok(StopResult::Asked) => {
+                println!("stopping");
+                Some(0)
+            }
+            Ok(StopResult::NotRunning) => fail("XRender isn't running"),
+            Ok(StopResult::Denied) => {
+                fail("XRender runs as administrator: stop it from an administrator program")
+            }
+            Err(e) => fail(&format!("can't stop XRender: {e}")),
+        },
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 fn main() {
+    let mut first = std::env::args().skip(1);
+    if let (Some(arg), None) = (first.next(), first.next())
+        && let Some(code) = command(&arg)
+    {
+        std::process::exit(code);
+    }
     let args = match spike::Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(msg) => {
@@ -35,6 +80,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Err(e) = xrender_gpu::listen_for_stop() {
+        eprintln!("note: --stop and the settings app can't stop this run: {e}");
+    }
     // A rebuild starts the whole run again with a new device (#96); the
     // summary above it covers the part before. Limited, so a game that
     // never sends frames again doesn't loop forever.

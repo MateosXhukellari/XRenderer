@@ -23,6 +23,7 @@
 //! - Frame generation (#61, `framegen.rs`): [`Presenter::set_framegen`]
 //!   keeps the last two upscaled frames and shows a frame between them;
 //!   [`refresh_period`] says how long one monitor refresh is.
+//! - `remote.rs` (#24): is a runtime running, stop it, list open windows.
 //!
 //! Windows-only: on other platforms this crate compiles to nothing, so
 //! `cargo check --workspace` still works on Linux.
@@ -38,6 +39,7 @@ mod motion;
 mod network;
 mod present;
 mod probe;
+mod remote;
 mod repeat;
 #[cfg(test)]
 mod testutil;
@@ -54,6 +56,7 @@ pub use framegen::{FrameGenMode, refresh_period};
 pub use network::Network;
 pub use present::Presenter;
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
+pub use remote::{StopResult, is_running, listen_for_stop, stop_running, window_titles};
 pub use repeat::{Checked, RepeatCheck};
 pub use window::{OutputWindow, set_dpi_aware};
 
