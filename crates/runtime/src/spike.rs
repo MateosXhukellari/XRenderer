@@ -50,6 +50,9 @@ pub const USAGE: &str =
                    grew from the second minute to the last one. The
                    check is printed after any run of 3 minutes or more;
                    meant for runs of an hour
+  --list-windows   print the titles of the open windows and exit
+  --status         exit with code 0 if XRender is running, 1 if not
+  --stop           stop the running XRender, like Ctrl+C in its terminal
   --debug          force the D3D debug layer on (default: on in debug builds)
   --no-debug       force it off";
 
@@ -743,6 +746,8 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             let ram = process_memory();
             let vram = gpu.vram();
             soak.second(ram.unwrap_or(0), vram.map_or(0, |v| v.0));
+            // The settings app reads this line: keep `parse_stats` in
+            // apps/gui/src/log.rs in step.
             println!(
                 "[{:>8.3} s] {:>3} fps | upscale GPU: {} | upscale+Present CPU: {} | added latency: {} | VRAM: {} | RAM: {}{}",
                 now.duration_since(started).as_secs_f64(),

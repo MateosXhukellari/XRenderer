@@ -185,7 +185,13 @@ pub fn catch_ctrl_c() -> Result<()> {
     unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) }
 }
 
-/// True once Ctrl+C was pressed (after [`catch_ctrl_c`]).
+/// Same as Ctrl+C, from inside the program.
+pub(crate) fn request_stop() {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// True once Ctrl+C was pressed (after [`catch_ctrl_c`]) or another
+/// process asked for it ([`crate::listen_for_stop`]).
 pub fn stop_requested() -> bool {
     STOP.load(Ordering::SeqCst)
 }
