@@ -4,6 +4,10 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 const CHECKS = ["framegen", "border", "cursor", "compare", "windowed"];
 
+// The upscaler list's value for FSR 1. A colon can't be in a folder name,
+// so no pack can clash with it.
+const FSR = ":fsr";
+
 let running = false;
 let busy = false; // a start or stop is on its way
 
@@ -17,7 +21,7 @@ function fill(select, options, chosen) {
   if (options.some(([value]) => value === chosen)) select.value = chosen;
 }
 
-async function loadChoices(game, pack) {
+async function loadChoices(game, upscaler) {
   try {
     const { windows, packs } = await invoke("choices");
     const games = windows.map((w) => [w, w]);
@@ -26,7 +30,8 @@ async function loadChoices(game, pack) {
     if (!games.length) games.push(["", "No open windows found"]);
     else if (!game) games.unshift(["", "Choose a game"]);
     fill($("window"), games, game);
-    fill($("pack"), [["", "Bicubic (fastest)"], ...packs.map((p) => [p, p])], pack ?? "");
+    const options = [["", "Bicubic (fastest)"], [FSR, "FSR 1 (sharper, about as fast)"], ...packs.map((p) => [p, p])];
+    fill($("pack"), options, upscaler ?? "");
   } catch (e) {
     showError(String(e));
   }
@@ -34,7 +39,15 @@ async function loadChoices(game, pack) {
 }
 
 function readForm() {
-  const s = { window: $("window").value, pack: $("pack").value || null, scale: Number($("scale").value) };
+  const upscaler = $("pack").value;
+  const sharpness = $("sharpness").value;
+  const s = {
+    window: $("window").value,
+    pack: upscaler && upscaler !== FSR ? upscaler : null,
+    fsr: upscaler === FSR,
+    sharpness: sharpness === "off" ? null : Number(sharpness),
+    scale: Number($("scale").value),
+  };
   for (const id of CHECKS) s[id] = $(id).checked;
   return s;
 }
@@ -42,6 +55,7 @@ function readForm() {
 function update() {
   $("options").disabled = running || busy;
   $("compare").disabled = !$("pack").value;
+  $("sharpness-row").hidden = $("pack").value !== FSR;
   $("scale-row").hidden = !$("windowed").checked;
   $("scale").disabled = !$("windowed").checked;
   $("toggle").textContent = running ? "Stop" : "Start";
@@ -132,6 +146,9 @@ $("form").addEventListener("change", update);
   const s = await invoke("load_settings");
   for (const id of CHECKS) $(id).checked = s[id];
   $("scale").value = s.scale;
-  await loadChoices(s.window, s.pack);
+  $("sharpness").value = s.sharpness == null ? "off" : String(s.sharpness);
+  // A value the list doesn't have (an edited file): the default.
+  if (!$("sharpness").value) $("sharpness").value = "0.2";
+  await loadChoices(s.window, s.fsr ? FSR : s.pack);
   pollForever();
 })();
