@@ -30,6 +30,16 @@
             <select id="pack"></select>
           </div>
 
+          <div class="field" id="sharpness-row">
+            <label for="sharpness">Sharpening</label>
+            <select id="sharpness">
+              <option value="off">Off</option>
+              <option value="1">Light</option>
+              <option value="0.2">Normal</option>
+              <option value="0">Strong</option>
+            </select>
+          </div>
+
           <label class="switch">
             <span>
               Frame generation
@@ -49,7 +59,7 @@
               <input type="checkbox" id="cursor" />
             </label>
             <label class="switch">
-              <span>Compare side by side <small>Left half bicubic, right half the model.</small></span>
+              <span>Compare side by side <small>Left half bicubic, right half the model or FSR 1.</small></span>
               <input type="checkbox" id="compare" />
             </label>
             <label class="switch">

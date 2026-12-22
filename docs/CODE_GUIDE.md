@@ -469,8 +469,9 @@ when the GPU has finished it, without waiting. Only the 20 counts reach
 the CPU: no pixels are copied or saved. It prints the median steepness and
 the share of hard steps each second and for the whole run.
 
-**Side-by-side view** (`--pack DIR --compare`, `compare.rs`, #83): the
-left half of the output is bicubic, the right half the model, from the
+**Side-by-side view** (`--pack DIR --compare` or `--fsr --compare`,
+`compare.rs`, #83): the left half of the output is bicubic, the right
+half the model (or FSR 1, #122), from the
 same frame, with a 2-pixel white line between them. The model writes the
 whole back buffer as usual; bicubic writes a second output-sized texture
 (made once) and a `CopySubresourceRegion` puts its left half over the
@@ -578,6 +579,18 @@ The pieces, all in `crates/gpu`:
   with PyTorch's output to within 1/255, plus a colour-order check (the
   capture is BGRA, the output RGBA). On Notepad: steady 60 fps,
   upscale + Present CPU time about 0.2 ms.
+- **`Fsr`** (`fsr.rs`, `shaders/fsr_easu.hlsl`, `fsr_rcas.hlsl`,
+  `fsr_common.hlsli`, `--fsr`, #122): AMD's FSR 1 (MIT), the 32-bit path of
+  `ffx_fsr1.h`, line for line with the Python port of section 3.13. **EASU**
+  upscales along the edges into an output-sized half-float texture (made
+  once per output size); **RCAS** sharpens that into the back buffer,
+  `--sharpness` stops (0 strongest, default 0.2, `off` = a plain copy:
+  RCAS at strength 0 still scales by 0.997 because of AMD's fast
+  reciprocal). Used instead of bicubic, and as the model's fallback with
+  `--pack`; `--compare` shows bicubic left, FSR right. Golden tests on WARP
+  match `fsr.py` to within 1/255. GTX 1660 Ti, 1280x720 -> 1920x1080: both
+  passes **0.40 ms** (bicubic 0.21 ms; the 32x3 model about 4 ms alone, and
+  in MHW its readout was about 12 ms against 1 ms, 60 fps down to 45).
 - **`GpuTimer`** (`timing.rs`, #15): the CPU only queues GPU work, so the
   GPU time of a pass is measured with D3D11 **timestamp queries** (the GPU
   writes its own clock before and after the pass). A *disjoint* query says

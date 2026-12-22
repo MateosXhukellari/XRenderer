@@ -9,8 +9,12 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Exact title of the game's window.
     pub window: String,
-    /// Folder name under `packs/`; None upscales with bicubic.
+    /// Folder name under `packs/`; None upscales with bicubic or FSR.
     pub pack: Option<String>,
+    /// FSR 1 instead of bicubic (#122); with a pack, its fallback.
+    pub fsr: bool,
+    /// FSR's sharpening in stops (0 = strongest); None = off.
+    pub sharpness: Option<f32>,
     pub compare: bool,
     pub framegen: bool,
     /// Output in a normal window instead of over the game.
@@ -26,6 +30,8 @@ impl Default for Settings {
         Self {
             window: String::new(),
             pack: None,
+            fsr: false,
+            sharpness: Some(0.2),
             compare: false,
             framegen: false,
             windowed: false,
@@ -43,9 +49,14 @@ impl Settings {
         if let Some(pack) = &self.pack {
             args.push("--pack".into());
             args.push(packs.join(pack).to_string_lossy().into_owned());
-            if self.compare {
-                args.push("--compare".into());
-            }
+        }
+        if self.fsr {
+            args.push("--fsr".into());
+            args.push("--sharpness".into());
+            args.push(self.sharpness.map_or("off".into(), |s| s.to_string()));
+        }
+        if self.compare && (self.pack.is_some() || self.fsr) {
+            args.push("--compare".into());
         }
         if self.framegen {
             args.push("--framegen".into());
@@ -88,6 +99,8 @@ mod tests {
         let s = Settings {
             window: "Game".into(),
             pack: Some("m".into()),
+            fsr: true,
+            sharpness: None,
             compare: true,
             framegen: true,
             windowed: true,
@@ -103,6 +116,9 @@ mod tests {
                 "Game",
                 "--pack",
                 pack.to_str().unwrap(),
+                "--fsr",
+                "--sharpness",
+                "off",
                 "--compare",
                 "--framegen",
                 "--windowed",
@@ -115,8 +131,29 @@ mod tests {
     }
 
     #[test]
+    fn fsr_with_its_sharpness() {
+        let s = Settings {
+            window: "Game".into(),
+            fsr: true,
+            compare: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.args(Path::new("packs")),
+            [
+                "--window",
+                "Game",
+                "--fsr",
+                "--sharpness",
+                "0.2",
+                "--compare"
+            ]
+        );
+    }
+
+    #[test]
     fn compare_needs_a_pack() {
-        // The runtime refuses --compare without --pack.
+        // The runtime refuses --compare without --pack or --fsr.
         let s = Settings {
             window: "Game".into(),
             compare: true,
@@ -130,5 +167,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"window":"G","gone":1}"#).unwrap();
         assert_eq!(s.window, "G");
         assert!(s.border);
+        assert!(!s.fsr);
+        assert_eq!(s.sharpness, Some(0.2), "missing = the default, not off");
     }
 }
