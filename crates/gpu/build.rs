@@ -28,12 +28,15 @@ const SHADERS: &[(&str, &str, &str)] = &[
     ("fg_median", "main", "cs_5_0"),
     ("fg_warp", "main", "cs_5_0"),
     ("fg_repeat", "main", "cs_5_0"),
+    ("fsr_easu", "main", "cs_5_0"),
+    ("fsr_rcas", "main", "cs_5_0"),
 ];
 /// Files the shaders `#include`; a change rebuilds them all.
 const INCLUDES: &[&str] = &[
     "bicubic_common.hlsli",
     "conv_common.hlsli",
     "fg_common.hlsli",
+    "fsr_common.hlsli",
 ];
 fn main() {
     println!("cargo:rerun-if-env-changed=XRENDER_FXC");

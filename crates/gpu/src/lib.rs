@@ -38,6 +38,7 @@ mod cursor;
 mod device;
 mod duplication;
 mod framegen;
+mod fsr;
 mod motion;
 mod network;
 mod present;
@@ -57,6 +58,7 @@ pub use cursor::{
 pub use device::{Gpu, process_memory};
 pub use duplication::ScreenCapture;
 pub use framegen::{FrameGenMode, refresh_period};
+pub use fsr::DEFAULT_SHARPNESS as FSR_DEFAULT_SHARPNESS;
 pub use network::Network;
 pub use present::Presenter;
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};

@@ -96,7 +96,7 @@ pub struct Network {
     buffers: Option<((u32, u32), [Activations; 2])>,
 }
 
-fn shader(gpu: &Gpu, cso: &[u8]) -> Result<ID3D11ComputeShader> {
+pub(crate) fn shader(gpu: &Gpu, cso: &[u8]) -> Result<ID3D11ComputeShader> {
     let mut s = None;
     // SAFETY: `cso` is a complete cs_5_0 object from FXC (build.rs); the
     // out-pointer is a live local of the right type.
@@ -104,7 +104,7 @@ fn shader(gpu: &Gpu, cso: &[u8]) -> Result<ID3D11ComputeShader> {
     Ok(s.expect("CreateComputeShader succeeded without a shader"))
 }
 
-fn constant_buffer<T>(gpu: &Gpu) -> Result<ID3D11Buffer> {
+pub(crate) fn constant_buffer<T>(gpu: &Gpu) -> Result<ID3D11Buffer> {
     let desc = D3D11_BUFFER_DESC {
         ByteWidth: size_of::<T>() as u32,
         Usage: D3D11_USAGE_DEFAULT,

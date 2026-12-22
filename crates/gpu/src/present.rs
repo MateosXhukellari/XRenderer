@@ -55,6 +55,7 @@ use crate::clock::ticks_to_100ns;
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::cursor::CursorDraw;
 use crate::framegen::{FrameGenMode, FrameHistory};
+use crate::fsr::Fsr;
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
 use crate::{Capture, CapturedFrame, Gpu, Network, OutputWindow, Result, SystemCursor};
@@ -133,6 +134,9 @@ pub struct Presenter {
     network: Option<Network>,
     /// Whether the last frame went through the network.
     used_network: bool,
+    /// FSR 1 (#122), if turned on: used instead of bicubic, also as the
+    /// network's fallback when the frame size doesn't fit it.
+    fsr: Option<Fsr>,
     /// GPU time of the upscale pass (#15).
     timer: GpuTimer,
     border: bool,
@@ -213,6 +217,7 @@ impl Presenter {
             upscaler: Upscaler::new(gpu)?,
             network: None,
             used_network: false,
+            fsr: None,
             timer: GpuTimer::new(&gpu.device)?,
             border: true,
             cursor: CursorDraw::new(gpu)?,
@@ -228,13 +233,30 @@ impl Presenter {
     }
 
     /// Whether the last presented frame went through the network (false:
-    /// bicubic, because no pack is loaded or the frame size doesn't fit).
+    /// FSR or bicubic, because no pack is loaded or the frame size doesn't
+    /// fit).
     pub fn using_network(&self) -> bool {
         self.used_network
     }
 
-    /// Side-by-side view on or off (#83): when the network runs, the left
-    /// half shows bicubic instead. Makes one output-sized texture when on.
+    /// Upscale with FSR 1 (#122) instead of bicubic from now on, sharpened
+    /// by `sharpness` stops (0 = strongest; None = no sharpening).
+    pub fn use_fsr(&mut self, gpu: &Gpu, sharpness: Option<f32>) -> Result<()> {
+        self.fsr = Some(Fsr::new(gpu, sharpness)?);
+        Ok(())
+    }
+
+    /// What upscaled the last frame: "model", "FSR 1" or "bicubic".
+    pub fn upscaler_name(&self) -> &'static str {
+        match (self.used_network, self.fsr.is_some()) {
+            (true, _) => "model",
+            (false, true) => "FSR 1",
+            (false, false) => "bicubic",
+        }
+    }
+
+    /// Side-by-side view on or off (#83): when the network or FSR runs,
+    /// the left half shows bicubic instead. Makes one output-sized texture when on.
     pub fn set_compare(&mut self, gpu: &Gpu, on: bool) -> Result<()> {
         self.split = if on {
             Some(SplitView::new(gpu, (self.width, self.height))?)
@@ -388,8 +410,8 @@ impl Presenter {
     }
 
     /// Upscales `frame` into `dst` (an output-sized RGBA texture and its
-    /// writable view): the network if it fits, else bicubic, plus the
-    /// side-by-side left half when comparing.
+    /// writable view): the network if it fits, else FSR if on, else
+    /// bicubic, plus the side-by-side left half when comparing.
     fn upscale(
         &mut self,
         gpu: &Gpu,
@@ -403,11 +425,14 @@ impl Presenter {
             Some(net) => net.run(gpu, &frame.view, input, dst, output)?,
             None => false,
         };
-        if !self.used_network {
+        let used_fsr = !self.used_network && self.fsr.is_some();
+        if let (false, Some(fsr)) = (self.used_network, &mut self.fsr) {
+            fsr.run(gpu, &frame.view, input, dst, output)?;
+        } else if !self.used_network {
             self.upscaler.run(gpu, &frame.view, input, dst, output);
         }
         self.comparing = match &self.split {
-            Some(split) if self.used_network && split.size() == output => {
+            Some(split) if (self.used_network || used_fsr) && split.size() == output => {
                 self.upscaler
                     .run(gpu, &frame.view, input, split.uav(), output);
                 split.paste_left(gpu, dst_texture);

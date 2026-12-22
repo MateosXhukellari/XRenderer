@@ -17,15 +17,22 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR [--compare]] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--fsr [--sharpness S|off]] [--compare] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
   --pack DIR       upscale with this model pack (#14) instead of bicubic. It
                    is used when output = captured size x its scale (e.g.
                    1280x720 -> 1920x1080 for a 1.5x pack); otherwise bicubic
-  --compare        with --pack: left half bicubic, right half the model,
-                   split by a white line (#83). Nothing is saved
+  --fsr            upscale with FSR 1 (#122) instead of bicubic: sharper
+                   edges, about 0.4 ms. With --pack, it is used when the
+                   frame size doesn't fit the model
+  --sharpness S    with --fsr: how much FSR sharpens, in stops: 0 is the
+                   strongest, each +1 halves it (default 0.2; up to 4).
+                   `off` = no sharpening
+  --compare        with --pack or --fsr: left half bicubic, right half the
+                   model or FSR, split by a white line (#83). Nothing is
+                   saved
   --windowed       show the output in a normal window instead of the
                    click-through overlay over the game's monitor
   --scale F        with --windowed: output size = captured size x F
@@ -121,6 +128,10 @@ pub struct Args {
     pub seconds: Option<u64>,
     pub pack: Option<String>,
     pub compare: bool,
+    /// FSR 1 instead of bicubic (#122).
+    pub fsr: bool,
+    /// FSR's sharpening in stops (0 = strongest); None = off.
+    pub sharpness: Option<f32>,
     pub windowed: bool,
     pub scale: f32,
     pub border: bool,
@@ -140,6 +151,8 @@ impl Args {
             seconds: None,
             pack: None,
             compare: false,
+            fsr: false,
+            sharpness: Some(xrender_gpu::FSR_DEFAULT_SHARPNESS),
             windowed: false,
             scale: 1.5,
             border: true,
@@ -150,6 +163,7 @@ impl Args {
             soak: false,
             debug: cfg!(debug_assertions),
         };
+        let mut sharpness_given = false;
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--window" => args.window = it.next().ok_or("--window needs a title")?,
@@ -162,6 +176,23 @@ impl Args {
                 }
                 "--pack" => args.pack = Some(it.next().ok_or("--pack needs a directory")?),
                 "--compare" => args.compare = true,
+                "--fsr" => args.fsr = true,
+                "--sharpness" => {
+                    let v = it.next().ok_or("--sharpness needs a number or off")?;
+                    args.sharpness = if v == "off" {
+                        None
+                    } else {
+                        Some(
+                            v.parse()
+                                .ok()
+                                .filter(|s: &f32| (0.0..=4.0).contains(s))
+                                .ok_or_else(|| {
+                                    format!("--sharpness: {v:?} is not off or a number from 0 to 4")
+                                })?,
+                        )
+                    };
+                    sharpness_given = true;
+                }
                 "--windowed" => args.windowed = true,
                 "--scale" => {
                     let f = it.next().ok_or("--scale needs a number")?;
@@ -192,8 +223,14 @@ impl Args {
                 other => return Err(format!("unknown argument {other:?}")),
             }
         }
-        if args.compare && args.pack.is_none() {
-            return Err("--compare needs --pack (it shows bicubic next to the model)".into());
+        if args.compare && args.pack.is_none() && !args.fsr {
+            return Err(
+                "--compare needs --pack or --fsr (it shows bicubic next to the model or FSR)"
+                    .into(),
+            );
+        }
+        if sharpness_given && !args.fsr {
+            return Err("--sharpness needs --fsr".into());
         }
         Ok(args)
     }
@@ -430,6 +467,14 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     }
     let (ow, oh) = window.size();
     let mut presenter = Presenter::new(&gpu, &window)?;
+    if args.fsr {
+        presenter.use_fsr(&gpu, args.sharpness)?;
+    }
+    let fallback = if args.fsr { "FSR 1" } else { "bicubic" };
+    let sharpening = match args.sharpness {
+        Some(s) => format!("sharpness {s} stops"),
+        None => "no sharpening".into(),
+    };
     match &args.pack {
         Some(dir) => {
             let pack = Pack::load_dir(dir).map_err(|e| format!("model pack {dir:?}: {e}"))?;
@@ -440,17 +485,28 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     net.name()
                 ),
                 other => println!(
-                    "model {:?} makes {other:?} from {width}x{height}, not {ow}x{oh}: using bicubic until the size fits",
+                    "model {:?} makes {other:?} from {width}x{height}, not {ow}x{oh}: using {fallback} until the size fits",
                     net.name()
                 ),
             }
             presenter.set_network(Some(net));
-            if args.compare {
-                presenter.set_compare(&gpu, true)?;
-                println!("side by side: LEFT = bicubic, RIGHT = model (white line between)");
+            if args.fsr {
+                println!("FSR 1 when the model doesn't fit ({sharpening})");
             }
         }
+        None if args.fsr => {
+            println!("upscaling {width}x{height} -> {ow}x{oh} with FSR 1 ({sharpening})");
+        }
         None => println!("upscaling {width}x{height} -> {ow}x{oh} (bicubic)"),
+    }
+    if args.compare {
+        presenter.set_compare(&gpu, true)?;
+        let right = if args.pack.is_some() {
+            "model"
+        } else {
+            "FSR 1"
+        };
+        println!("side by side: LEFT = bicubic, RIGHT = {right} (white line between)");
     }
     presenter.set_border(args.border);
     // Frame generation (#61): generate only while the game is well below
@@ -734,7 +790,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                         presenter.forget_previous();
                     }
                     let t = Instant::now();
-                    let was = presenter.using_network();
+                    let was = presenter.upscaler_name();
                     if generate {
                         if presenter.present_generated(&gpu, frame)? {
                             stats.generated += 1;
@@ -742,13 +798,8 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     } else {
                         presenter.present(&gpu, frame)?;
                     }
-                    if args.pack.is_some() && presenter.using_network() != was {
-                        let now = if presenter.using_network() {
-                            "model"
-                        } else {
-                            "bicubic"
-                        };
-                        println!("now upscaling with: {now}");
+                    if args.pack.is_some() && presenter.upscaler_name() != was {
+                        println!("now upscaling with: {}", presenter.upscaler_name());
                     }
                     pass.present = t.elapsed();
                     if let Some(p) = &probe {
@@ -897,6 +948,8 @@ mod tests {
         assert_eq!(a.seconds, None);
         assert_eq!(a.pack, None);
         assert!(!a.compare);
+        assert!(!a.fsr);
+        assert_eq!(a.sharpness, Some(0.2));
         assert!(!a.windowed);
         assert_eq!(a.scale, 1.5);
         assert!(a.border);
@@ -918,6 +971,9 @@ mod tests {
             "--pack",
             "packs/m",
             "--compare",
+            "--fsr",
+            "--sharpness",
+            "1",
             "--windowed",
             "--scale",
             "2",
@@ -938,6 +994,8 @@ mod tests {
                 seconds: Some(5),
                 pack: Some("packs/m".into()),
                 compare: true,
+                fsr: true,
+                sharpness: Some(1.0),
                 windowed: true,
                 scale: 2.0,
                 border: false,
@@ -958,10 +1016,21 @@ mod tests {
         assert!(parse(&["--capture"]).is_err());
         assert!(parse(&["--capture", "game"]).is_err());
         assert!(parse(&["--pack"]).is_err());
-        assert!(parse(&["--compare"]).is_err()); // needs --pack
+        assert!(parse(&["--compare"]).is_err()); // needs --pack or --fsr
+        assert!(parse(&["--sharpness", "1"]).is_err()); // needs --fsr
+        assert!(parse(&["--fsr", "--sharpness", "5"]).is_err());
+        assert!(parse(&["--fsr", "--sharpness"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());
         assert!(parse(&["--scale", "x"]).is_err());
+    }
+
+    #[test]
+    fn fsr_options() {
+        let a = parse(&["--fsr", "--sharpness", "off", "--compare"]).unwrap();
+        assert!(a.fsr && a.compare);
+        assert_eq!(a.sharpness, None);
+        assert_eq!(parse(&["--fsr"]).unwrap().sharpness, Some(0.2));
     }
 
     #[test]
