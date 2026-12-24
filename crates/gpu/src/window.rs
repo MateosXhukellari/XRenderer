@@ -10,12 +10,13 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, IDC_ARROW, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
-    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    DestroyWindow, DispatchMessageW, GW_HWNDPREV, GetWindow, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+    LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -143,6 +144,42 @@ impl OutputWindow {
         let _ = unsafe { ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
     }
 
+    /// Puts our window back on top if `game` got above it. Being "always on
+    /// top" isn't enough: some games (Cyberpunk 2077) make their own window
+    /// always-on-top each time they get the keyboard, and among such windows
+    /// the last one raised wins. Cheap when nothing is wrong: it only looks
+    /// at the few windows above ours. Never takes the keyboard. Returns
+    /// whether it had to raise our window.
+    pub fn raise_above(&self, game: TargetWindow) -> bool {
+        let mut above = self.hwnd;
+        // Bounded: the order can change while we walk it.
+        for _ in 0..256 {
+            // SAFETY: GetWindow accepts any handle value; it fails at the
+            // top of the order or if the window is gone.
+            match unsafe { GetWindow(above, GW_HWNDPREV) } {
+                Ok(w) if w == game.0 => {
+                    // SAFETY: our own live window; only its place in the
+                    // order changes.
+                    return unsafe {
+                        SetWindowPos(
+                            self.hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    }
+                    .is_ok();
+                }
+                Ok(w) => above = w,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     /// Handles pending window messages. Returns false once the window was
     /// closed. Never blocks.
     pub fn pump(&self) -> bool {
@@ -241,6 +278,23 @@ mod tests {
     use super::OutputWindow;
     use crate::capture::TargetWindow;
     use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    /// A game that makes itself always-on-top after us must not stay above
+    /// our picture. Opens two small windows, and needs a desktop session:
+    /// `cargo test -p xrender-gpu raised_above -- --ignored`
+    #[test]
+    #[ignore = "opens windows"]
+    fn raised_above_an_always_on_top_game() {
+        let ours = OutputWindow::new("XRender test", 320, 180).unwrap();
+        // Created later and also always-on-top, so it starts above ours.
+        let game = OutputWindow::new("XRender test game", 320, 180).unwrap();
+        let (ours_as_target, target) = (TargetWindow(ours.hwnd), TargetWindow(game.hwnd));
+        assert!(ours.raise_above(target), "the game was above us");
+        assert!(!ours.raise_above(target), "already on top: nothing to do");
+        // The game grabs the top again, as it does on every focus.
+        assert!(game.raise_above(ours_as_target));
+        assert!(ours.raise_above(target));
+    }
 
     /// The screen-capture overlay can be created hidden from capture
     /// (#108: it failed with 0x80070008 when asked before the window was

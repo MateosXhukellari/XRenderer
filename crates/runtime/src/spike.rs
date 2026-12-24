@@ -534,6 +534,8 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     let mut waiting_since: Option<Instant> = None;
     let mut last_restart = Instant::now();
     let mut rebuild = false;
+    // Logged once per return to the game, in case it keeps grabbing the top.
+    let mut raise_logged = false;
 
     loop {
         let pass_start = Instant::now();
@@ -557,6 +559,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
         );
         if now_away != away {
             away = now_away;
+            raise_logged = false;
             if away && !args.windowed {
                 window.set_visible(false);
             }
@@ -579,6 +582,15 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     (false, false) => "back: overlay returns with its first new frame".into(),
                     (false, true) => "back".into(),
                 }
+            );
+        }
+        // Some games make themselves always-on-top when they get the
+        // keyboard, which puts their small window over our picture.
+        if !away && window.raise_above(target) && !raise_logged {
+            raise_logged = true;
+            println!(
+                "[{:>8.3} s] the game's window was above ours: raised ours back on top",
+                started.elapsed().as_secs_f64()
             );
         }
         // After a restore, WGC sometimes sends nothing more (seen in Sekiro
