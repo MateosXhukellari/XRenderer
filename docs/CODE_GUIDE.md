@@ -619,7 +619,8 @@ The pieces, all in `crates/gpu`:
 
 - **Frame generation, step 1** (`framegen.rs`, `shaders/blend.hlsl`,
   `runtime/src/pacing.rs`, #61): `--framegen`. When the game runs well
-  below the monitor's refresh (its frames 1.5 refreshes or more apart, e.g.
+  below the monitor's refresh (on average its frames 1.5 refreshes or more
+  apart for about a second; it stops only below 1.3, so it doesn't toggle; e.g.
   capped at 30 fps on 60 Hz), each new game frame is shown one refresh
   late, and the refresh before it shows a frame between it and the previous
   one (**interpolation**: costs one refresh of latency, never guesses).

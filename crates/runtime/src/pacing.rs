@@ -74,23 +74,71 @@ impl Cadence {
         Some(v[self.len / 2])
     }
 
-    /// Frames per second for `interval`.
+    /// The average interval in 100 ns units, once enough frames came in.
+    /// Unlike the median it moves smoothly when gaps of 1 and 2 refreshes
+    /// mix (#125).
+    pub fn average(&self) -> Option<i64> {
+        (self.len >= MIN_SAMPLES)
+            .then(|| self.intervals[..self.len].iter().sum::<i64>() / self.len as i64)
+    }
+
+    /// Frames per second for `average`.
     pub fn fps(&self) -> Option<f64> {
-        self.interval().map(|i| 10_000_000.0 / i as f64)
+        self.average().map(|i| 10_000_000.0 / i as f64)
     }
 }
 
-/// Whether to show a generated frame before each real one: the game's
-/// frames come at least 1.5 refreshes apart (e.g. 30 fps on 60 Hz, 33.3 vs
-/// 16.7 ms). Below that every refresh already gets a real frame, or nearly.
-pub fn should_generate(game_interval: Option<i64>, refresh: Duration) -> bool {
-    let refresh = refresh.as_nanos() as i64 / 100;
-    game_interval.is_some_and(|i| refresh > 0 && 2 * i >= 3 * refresh)
+/// Frame generation starts when game frames come at least this many
+/// refreshes apart on average (40 fps on 60 Hz) ...
+const START_AT: f64 = 1.5;
+/// ... and stops when they come closer than this (about 46 fps on 60 Hz).
+/// In between it stays as it is, so a game near 40 fps doesn't toggle it.
+const STOP_BELOW: f64 = 1.3;
+/// Game frames in a row past the limit before it starts: about 1 s.
+const START_AFTER: u32 = 30;
+/// And before it stops: about a third of a second. Shorter, because with a
+/// fast game generated frames take the place of real ones.
+const STOP_AFTER: u32 = 15;
+
+/// Whether to show generated frames. Above about 46 fps on 60 Hz nearly
+/// every refresh already gets a real frame. Every change is visible (the
+/// delay jumps), so it needs the [`Cadence::average`] to stay past the
+/// limit for a while. Not the median: at 45 fps the gaps are a mix of 1 and
+/// 2 refreshes, the median jumps between those two, and frame generation
+/// went on and off 765 times in 45 minutes (Cyberpunk 2077, 2026-12-24).
+#[derive(Default)]
+pub struct GenerateSwitch {
+    on: bool,
+    against: u32,
+}
+
+impl GenerateSwitch {
+    /// Call once per game frame; returns whether to generate. An unknown
+    /// rate or refresh is never a reason to start.
+    pub fn update(&mut self, game_interval: Option<i64>, refresh: Option<Duration>) -> bool {
+        let refresh = refresh.map_or(0.0, |r| r.as_nanos() as f64 / 100.0);
+        let apart = match game_interval {
+            Some(i) if refresh > 0.0 => i as f64 / refresh,
+            _ => 0.0,
+        };
+        // A hair of tolerance: exactly 40 fps on 60 Hz counts as slow.
+        let (change, after) = if self.on {
+            (apart < STOP_BELOW, STOP_AFTER)
+        } else {
+            (apart >= START_AT - 0.001, START_AFTER)
+        };
+        self.against = if change { self.against + 1 } else { 0 };
+        if self.against >= after {
+            self.on = !self.on;
+            self.against = 0;
+        }
+        self.on
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cadence, should_generate};
+    use super::{Cadence, GenerateSwitch, START_AFTER, STOP_AFTER};
     use std::time::Duration;
 
     const MS: i64 = 10_000; // 100 ns units per millisecond
@@ -135,14 +183,71 @@ mod tests {
         assert!(c.push(t + 550 * MS)); // same timestamp again
     }
 
+    const HZ60: Duration = Duration::from_nanos(16_666_667);
+
+    /// The answer after a long time at `interval`, from off.
+    fn settled(interval: Option<i64>, refresh: Option<Duration>) -> bool {
+        let mut s = GenerateSwitch::default();
+        (0..200)
+            .map(|_| s.update(interval, refresh))
+            .last()
+            .unwrap()
+    }
+
     #[test]
     fn generates_only_well_below_the_refresh_rate() {
-        let hz60 = Duration::from_nanos(16_666_667);
-        assert!(should_generate(Some(333_333), hz60)); // 30 fps
-        assert!(should_generate(Some(25 * MS), hz60)); // 40 fps: 1.5 refreshes
-        assert!(!should_generate(Some(24 * MS), hz60)); // 41.7 fps
-        assert!(!should_generate(Some(166_667), hz60)); // 60 fps
-        assert!(!should_generate(None, hz60));
-        assert!(!should_generate(Some(333_333), Duration::ZERO));
+        assert!(settled(Some(333_333), Some(HZ60))); // 30 fps
+        assert!(settled(Some(25 * MS), Some(HZ60))); // 40 fps: 1.5 refreshes
+        assert!(!settled(Some(24 * MS), Some(HZ60))); // 41.7 fps
+        assert!(!settled(Some(166_667), Some(HZ60))); // 60 fps
+        assert!(!settled(None, Some(HZ60)));
+        assert!(!settled(Some(333_333), None));
+        assert!(!settled(Some(333_333), Some(Duration::ZERO)));
+    }
+
+    #[test]
+    fn switches_only_after_the_rate_settled() {
+        let mut s = GenerateSwitch::default();
+        let (slow, middle, fast) = (Some(333_333), Some(23 * MS), Some(166_667));
+        for _ in 1..START_AFTER {
+            assert!(!s.update(slow, Some(HZ60)));
+        }
+        assert!(!s.update(fast, Some(HZ60))); // one fast reading starts over
+        for _ in 1..START_AFTER {
+            assert!(!s.update(slow, Some(HZ60)));
+        }
+        assert!(s.update(slow, Some(HZ60)));
+        for _ in 0..500 {
+            assert!(s.update(middle, Some(HZ60))); // 43 fps: stays on
+        }
+        for _ in 1..STOP_AFTER {
+            assert!(s.update(fast, Some(HZ60)));
+        }
+        assert!(!s.update(fast, Some(HZ60)));
+        for _ in 0..500 {
+            assert!(!s.update(middle, Some(HZ60))); // and stays off
+        }
+    }
+
+    /// 45 fps on 60 Hz: gaps of 1 and 2 refreshes in uneven runs. The
+    /// median jumps between the two; the switch must not.
+    #[test]
+    fn mixed_gaps_do_not_toggle_it() {
+        let mut c = Cadence::new();
+        let mut s = GenerateSwitch::default();
+        let (mut t, mut on, mut changes, mut medians) = (0, false, 0, 0);
+        let mut median = None;
+        for i in 0..2000 {
+            let two = [1, 1, 1, 2, 2, 2, 1, 2, 1, 1, 2][i % 11];
+            t += 166_667 * if (i / 9) % 5 == 0 { 2 } else { two };
+            c.push(t);
+            medians += u32::from(median != c.interval());
+            median = c.interval();
+            let now = s.update(c.average(), Some(HZ60));
+            changes += u32::from(now != on);
+            on = now;
+        }
+        assert!(medians > 20, "the median should jump here: {medians}");
+        assert!(changes <= 1, "{changes} changes");
     }
 }
