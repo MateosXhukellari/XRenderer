@@ -12,7 +12,7 @@ use xrender_gpu::{
 };
 use xrender_pack::Pack;
 
-use crate::pacing::{Cadence, should_generate};
+use crate::pacing::{Cadence, GenerateSwitch};
 use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
@@ -536,6 +536,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
         println!("{MOTION_BLUR_HINT}");
     }
     let mut cadence = Cadence::new();
+    let mut generate_switch = GenerateSwitch::default();
     let mut soak = Soak::new();
     let mut generating = false;
     let mut repeats = match args.framegen {
@@ -799,7 +800,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     }
                     let continuous = frame.captured().is_some_and(|c| cadence.push(c));
                     let generate = args.framegen.is_some()
-                        && refresh.is_some_and(|r| should_generate(cadence.interval(), r));
+                        && generate_switch.update(cadence.average(), refresh);
                     if generate != generating {
                         generating = generate;
                         let fps = cadence.fps().unwrap_or(0.0);
