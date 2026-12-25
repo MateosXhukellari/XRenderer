@@ -22,7 +22,7 @@ cbuffer Params : register(b0)
     int mul;           // global search: previous centre x mul; fg_luma /
                        // fg_warp: search size = output / mul (1 or 2)
     int window;        // global window radius around the camera guess
-    int _pad;
+    float phase;       // fg_warp: where between the frames, 0..1 (0.5: middle)
 };
 
 static const uint FLAG_INIT = 1;      // start from the coarser level's vectors

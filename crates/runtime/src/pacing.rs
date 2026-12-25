@@ -86,8 +86,8 @@ impl Cadence {
     }
 
     /// The average interval in 100 ns units, once enough frames came in.
-    /// Unlike the median it moves smoothly when gaps of 1 and 2 refreshes
-    /// mix (#125).
+    /// Unlike the median it stays put when gaps of 1 and 3 refreshes
+    /// alternate (#109).
     pub fn average(&self) -> Option<i64> {
         (self.len >= MIN_SAMPLES)
             .then(|| self.intervals[..self.len].iter().sum::<i64>() / self.len as i64)
@@ -96,6 +96,43 @@ impl Cadence {
     /// Frames per second for `average`.
     pub fn fps(&self) -> Option<f64> {
         self.average().map(|i| 10_000_000.0 / i as f64)
+    }
+}
+
+/// Game frames in a row that must want a shorter delay before it shrinks:
+/// about 2 s at 30 fps.
+const SHRINK_AFTER: u32 = 60;
+/// More than half, so a rate between two delays doesn't flip back and forth.
+const MARGIN: f64 = 0.6;
+
+/// Steady timing (#109): how far behind the game the screen runs, in whole
+/// refreshes. One average game interval (30 fps on 60 Hz: 2 refreshes,
+/// 33 ms), which leaves one refresh of spare time for a late game frame.
+/// Every change is a small jump in the motion, so it grows at once (or frames
+/// would keep coming too late) but shrinks only after [`SHRINK_AFTER`] frames,
+/// and the average must be [`MARGIN`] refreshes off for either.
+#[derive(Default)]
+pub struct SteadyDelay {
+    refreshes: u32,
+    shorter: u32,
+}
+
+impl SteadyDelay {
+    /// Call once per game frame with [`Cadence::average`]; returns the delay.
+    pub fn update(&mut self, game_interval: i64, refresh: Duration) -> Duration {
+        let r = (refresh.as_nanos() as f64 / 100.0).max(1.0);
+        let interval = game_interval as f64 / r;
+        let now = f64::from(self.refreshes);
+        if interval < now - MARGIN {
+            self.shorter += 1;
+        } else {
+            self.shorter = 0;
+        }
+        if interval > now + MARGIN || self.shorter >= SHRINK_AFTER {
+            self.refreshes = interval.round().clamp(1.0, 4.0) as u32;
+            self.shorter = 0;
+        }
+        refresh * self.refreshes
     }
 }
 
@@ -149,7 +186,7 @@ impl GenerateSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cadence, GenerateSwitch, START_AFTER, STOP_AFTER};
+    use super::{Cadence, GenerateSwitch, SHRINK_AFTER, START_AFTER, STOP_AFTER, SteadyDelay};
     use std::time::Duration;
 
     const MS: i64 = 10_000; // 100 ns units per millisecond
@@ -184,6 +221,39 @@ mod tests {
         assert!(!c.off_beat(last + 340_000, refresh)); // timer noise
         assert!(c.off_beat(last + 500_000, refresh)); // a refresh late
         assert!(c.off_beat(last + 166_667, refresh)); // a refresh early
+    }
+
+    #[test]
+    fn steady_delay_grows_fast_and_shrinks_slowly() {
+        let r = Duration::from_nanos(16_666_667);
+        let mut d = SteadyDelay::default();
+        assert_eq!(d.update(333_333, r), 2 * r);
+        assert_eq!(d.update(335_000, r), 2 * r); // timer noise
+        assert_eq!(d.update(250_000, r), 2 * r); // 40 fps: 1.5 refreshes
+        assert_eq!(d.update(400_000, r), 2 * r); // 25 fps: gaps of 2 and 3
+        assert_eq!(d.update(500_000, r), 3 * r); // 20 fps
+        for _ in 1..SHRINK_AFTER {
+            assert_eq!(d.update(333_333, r), 3 * r);
+        }
+        assert_eq!(d.update(333_333, r), 2 * r);
+        assert_eq!(d.update(5_000_000, r), 4 * r); // at most 4
+    }
+
+    /// Gaps of 1 and 3 refreshes: 30 fps on average, so the delay must not
+    /// follow the median up to 3 (seen live, #109).
+    #[test]
+    fn steady_delay_holds_when_gaps_alternate() {
+        let r = Duration::from_nanos(16_666_667);
+        let mut c = Cadence::new();
+        let mut d = SteadyDelay::default();
+        let mut t = 0;
+        for i in 0..200 {
+            t += 166_667 * [2, 2, 2, 3, 1, 3, 1, 3, 1][i % 9];
+            c.push(t);
+            if let Some(a) = c.average() {
+                assert_eq!(d.update(a, r), 2 * r, "frame {i}");
+            }
+        }
     }
 
     #[test]

@@ -781,6 +781,32 @@ show every frame on time. **Missed refreshes**: the screen kept the old
 picture although a new one was due (DXGI's refresh count against its
 present count, `missed_refreshes`): the game paused, or we were late.
 
+### 5.4 Steady timing (#109)
+
+Plain `--framegen` gives every game frame two refreshes: the in-between
+frame, then the real one. When a 30 fps game's frames come 1 and 3 refreshes
+apart instead of 2 and 2, the screen still moves on by half a game frame per
+refresh, so the motion runs slow, then fast.
+
+`--steady` picks by time instead. Each refresh shows the game as it was a
+fixed delay ago (`SteadyDelay`: the average game interval in whole refreshes, 33 ms
+at 30 fps on 60 Hz). `Presenter::next_shown` works out when the next present
+reaches the screen, and `framegen::pick` finds that moment among the last
+four frames: a real frame if one falls there (within a quarter refresh), else
+a frame made at the right point between its neighbours (`phase` in
+`fg_warp`). A second picture from the same pair reuses its motion vectors.
+
+- It absorbs a frame one refresh late. A later one holds the picture (a
+  missed refresh), then motion continues at the right time.
+- Cost: one refresh more latency than plain `--framegen` at its best (which
+  itself drops to that after a late frame), and two more output-sized frames
+  of VRAM.
+- It assumes the game moves its world by the real time between frames. A
+  game that moves in equal steps but hands its frames over unevenly looks
+  better without it.
+- The "upscale GPU" stat counts the upscale and the in-between frame as
+  separate samples here.
+
 ## 6. Scripts and environment
 
 ### CI (`.github/workflows/ci.yml`, #23)

@@ -51,10 +51,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
 use windows::core::Interface;
 
-use crate::clock::ticks_to_100ns;
+use crate::clock::{now_100ns, ticks_to_100ns};
 use crate::compare::{DIVIDER_COLOR, SplitView, divider_rect};
 use crate::cursor::CursorDraw;
-use crate::framegen::{FrameGenMode, FrameHistory};
+use crate::framegen::{FrameGenMode, FrameHistory, Pick, STEADY_SLOTS};
 use crate::fsr::Fsr;
 use crate::timing::GpuTimer;
 use crate::upscale::Upscaler;
@@ -153,6 +153,31 @@ pub struct Presenter {
     /// refreshes without a new picture counted since (#109).
     shown: Option<(u32, u32)>,
     missed: u32,
+    /// Steady timing (#109): the game time of the last picture shown.
+    shown_time: Option<i64>,
+}
+
+/// What [`Presenter::present_steady`] put on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steady {
+    /// A real game frame.
+    Game,
+    /// A frame made between two game frames.
+    Generated,
+    /// Nothing: the picture due is already on screen (the game's next frame
+    /// is late). The slot is still free.
+    Nothing,
+}
+
+/// When the next present reaches the screen: `ahead` refreshes after the last
+/// one shown (`sync`), but not in the past. 100 ns units.
+fn next_vblank(sync: i64, ahead: u32, refresh: i64, now: i64) -> i64 {
+    let v = sync + i64::from(ahead.clamp(1, 4)) * refresh;
+    if v > now {
+        v
+    } else {
+        v + ((now - v) / refresh + 1) * refresh
+    }
 }
 
 /// Refreshes that went by without a new picture between two readings of
@@ -243,6 +268,7 @@ impl Presenter {
             held: None,
             shown: None,
             missed: 0,
+            shown_time: None,
         })
     }
 
@@ -321,10 +347,18 @@ impl Presenter {
     /// the last two upscaled frames (two output-sized textures, made when
     /// turned on, plus the motion search's buffers), so
     /// [`Presenter::present_generated`] can show a frame between them.
+    /// `steady` keeps more frames, for [`Presenter::present_steady`].
     /// Returns whether in-between frames follow the motion.
-    pub fn set_framegen(&mut self, gpu: &Gpu, mode: Option<FrameGenMode>) -> Result<bool> {
+    pub fn set_framegen(
+        &mut self,
+        gpu: &Gpu,
+        mode: Option<FrameGenMode>,
+        steady: bool,
+    ) -> Result<bool> {
+        let slots = if steady { STEADY_SLOTS } else { 2 };
+        let size = (self.width, self.height);
         self.history = match mode {
-            Some(m) => Some(FrameHistory::new(gpu, (self.width, self.height), m)?),
+            Some(m) => Some(FrameHistory::new(gpu, size, m, slots)?),
             None => None,
         };
         self.held = None;
@@ -345,6 +379,7 @@ impl Presenter {
     pub fn forget_previous(&mut self) {
         self.held = None;
         self.shown = None;
+        self.shown_time = None;
         if let Some(h) = &mut self.history {
             h.reset();
         }
@@ -360,8 +395,9 @@ impl Presenter {
             Some((uav, tex)) => {
                 self.upscale(gpu, frame, &uav, &tex)?;
                 let h = self.history.as_mut().expect("history_targets checked it");
-                h.push();
+                h.push(frame.captured.unwrap_or(0));
                 h.copy_latest(gpu, &self.back);
+                self.shown_time = frame.captured;
             }
             None => {
                 let (uav, back) = (self.output.clone(), self.back.clone());
@@ -386,7 +422,7 @@ impl Presenter {
         self.timer.begin(&gpu.context);
         self.upscale(gpu, frame, &uav, &tex)?;
         let h = self.history.as_mut().expect("history_targets checked it");
-        h.push();
+        h.push(frame.captured.unwrap_or(0));
         let generated = h.has_pair();
         if generated {
             h.middle(gpu, &self.output);
@@ -416,6 +452,91 @@ impl Presenter {
         h.copy_latest(gpu, &self.back);
         self.finish(gpu, frame, captured)?;
         Ok(true)
+    }
+
+    /// Steady timing (#109): upscales the new game frame `frame` into the
+    /// history without showing it; [`Presenter::present_steady`] decides
+    /// when. Does nothing with frame generation off.
+    pub fn add_frame(&mut self, gpu: &Gpu, frame: &CapturedFrame) -> Result<()> {
+        let Some((uav, tex)) = self.history_targets() else {
+            return Ok(());
+        };
+        self.timer.begin(&gpu.context);
+        self.upscale(gpu, frame, &uav, &tex)?;
+        self.timer.end(&gpu.context);
+        if let Some(h) = &mut self.history {
+            h.push(frame.captured.unwrap_or(0));
+        }
+        Ok(())
+    }
+
+    /// Steady timing (#109): presents the game as it was `delay` before the
+    /// next refresh, a real frame if one falls there, else one made between
+    /// its neighbours. So motion moves in equal steps even when the game's
+    /// frames come unevenly, as long as none is later than the delay allows.
+    /// `frame` is only read for the cursor.
+    pub fn present_steady(
+        &mut self,
+        gpu: &Gpu,
+        frame: &CapturedFrame,
+        delay: Duration,
+        refresh: Duration,
+    ) -> Result<Steady> {
+        let refresh = (refresh.as_nanos() / 100) as i64;
+        let mut at = self.next_shown(refresh) - (delay.as_nanos() / 100) as i64;
+        // Never backwards, e.g. just after the delay grew.
+        if let Some(last) = self.shown_time {
+            at = at.max(last);
+        }
+        let Some(h) = &mut self.history else {
+            return Ok(Steady::Nothing);
+        };
+        let Some((pick, time)) = h.pick_at(at, refresh / 4) else {
+            return Ok(Steady::Nothing);
+        };
+        if self.shown_time.is_some_and(|last| time <= last) {
+            return Ok(Steady::Nothing);
+        }
+        let shown = match pick {
+            Pick::Frame(back) => {
+                h.copy(gpu, back, &self.back);
+                Steady::Game
+            }
+            Pick::Between { prev, phase } => {
+                self.timer.begin(&gpu.context);
+                h.between(gpu, &self.output, prev, phase);
+                self.timer.end(&gpu.context);
+                Steady::Generated
+            }
+        };
+        self.shown_time = Some(time);
+        // As in `present_generated`, only real frames have a latency.
+        self.finish(gpu, frame, (shown == Steady::Game).then_some(time))?;
+        Ok(shown)
+    }
+
+    /// When a frame presented now reaches the screen (100 ns units).
+    fn next_shown(&self, refresh: i64) -> i64 {
+        let now = now_100ns();
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        // SAFETY: `stats` is a writable struct of the right type; both are
+        // plain getters on our live swap chain.
+        let (known, last) = unsafe {
+            (
+                self.swap_chain.GetFrameStatistics(&mut stats).is_ok(),
+                self.swap_chain.GetLastPresentCount(),
+            )
+        };
+        match last {
+            Ok(id) if known && stats.SyncQPCTime != 0 => next_vblank(
+                ticks_to_100ns(stats.SyncQPCTime),
+                id.wrapping_add(1).wrapping_sub(stats.PresentCount),
+                refresh,
+                now,
+            ),
+            // Before the first picture: within a refresh is close enough.
+            _ => now + refresh / 2,
+        }
     }
 
     /// The history slot the next frame goes into, if frame generation is on
@@ -562,8 +683,20 @@ impl Drop for Presenter {
 
 #[cfg(test)]
 mod tests {
-    use super::{border_rects, border_thickness, from_100ns, missed_refreshes};
+    use super::{border_rects, border_thickness, from_100ns, missed_refreshes, next_vblank};
     use std::time::Duration;
+
+    #[test]
+    fn next_vblank_is_never_past() {
+        assert_eq!(next_vblank(1000, 1, 100, 1010), 1100);
+        // One present is still waiting for its refresh.
+        assert_eq!(next_vblank(1000, 2, 100, 1010), 1200);
+        // Nothing presented for a while.
+        assert_eq!(next_vblank(1000, 1, 100, 1100), 1200);
+        assert_eq!(next_vblank(1000, 1, 100, 1950), 2000);
+        // A nonsense count after a mode change stays close.
+        assert!(next_vblank(1000, u32::MAX, 100, 1010) <= 1400);
+    }
 
     #[test]
     fn counts_refreshes_without_a_new_picture() {

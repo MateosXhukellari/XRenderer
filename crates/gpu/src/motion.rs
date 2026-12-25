@@ -17,8 +17,9 @@
 //!    full size, then +-0.5 px in quarter steps with a parabola for the
 //!    last fraction. After each level a 3x3 median (`fg_median`) removes
 //!    lone wrong vectors.
-//! 4. The middle frame (`fg_warp`): each pixel mixes frame 0 at p - v and
-//!    frame 1 at p + v, v spread smoothly from the block vectors.
+//! 4. The in-between frame (`fg_warp`): each pixel mixes frame 0 at p - v and
+//!    frame 1 at p + v, v spread smoothly from the block vectors. Other times
+//!    than the middle scale the two halves (#109), from the same vectors.
 //!
 //! "Symmetric" means vectors are searched from the middle frame's point of
 //! view (half forwards, half backwards), so every output pixel gets a value
@@ -97,7 +98,7 @@ struct Params {
     margin: i32,
     mul: i32,
     window: i32,
-    _pad: i32,
+    phase: f32,
 }
 
 /// A 2D texture both written (UAV) and read (SRV) by the passes.
@@ -217,8 +218,8 @@ fn level_sizes(size: (u32, u32)) -> [(u32, u32); LEVELS] {
 }
 
 /// Motion-compensated in-between frames for one output size (see the
-/// module docs). Two frames' grey copies are kept, matching the history's
-/// two slots.
+/// module docs). Grey copies are kept per frame, matching the
+/// history's slots.
 pub(crate) struct Motion {
     /// The output (frames and in-between frame) size.
     out_size: (u32, u32),
@@ -227,9 +228,12 @@ pub(crate) struct Motion {
     /// Search levels: the output / `factor`, halved four times.
     sizes: [(u32, u32); LEVELS],
     /// Grey copies per history slot, per level.
-    luma: [[Image; LEVELS]; 2],
+    luma: Vec<[Image; LEVELS]>,
     /// Whether a slot's grey copies match the frame in it.
-    luma_valid: [bool; 2],
+    luma_valid: Vec<bool>,
+    /// The (prev, next) slots `vec` holds the motion between, so a second
+    /// in-between frame of the same pair (#109) skips the search.
+    searched: Option<(usize, usize)>,
     /// Whether the frame is big enough for the camera guess.
     global: bool,
     costs: Small,
@@ -246,13 +250,19 @@ pub(crate) struct Motion {
 impl Motion {
     /// None if `size` is too small for the five levels. Outputs from
     /// [`HALF_SEARCH_FROM`] px wide are searched at half size.
-    pub(crate) fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Option<Self>> {
+    /// `slots`: how many frames the history keeps.
+    pub(crate) fn new(gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Option<Self>> {
         let factor = if size.0 >= HALF_SEARCH_FROM { 2 } else { 1 };
-        Self::with_factor(gpu, size, factor)
+        Self::with_factor(gpu, size, slots, factor)
     }
 
     /// As [`Motion::new`], searching at `size / factor` (1 or 2).
-    pub(crate) fn with_factor(gpu: &Gpu, size: (u32, u32), factor: u32) -> Result<Option<Self>> {
+    pub(crate) fn with_factor(
+        gpu: &Gpu,
+        size: (u32, u32),
+        slots: usize,
+        factor: u32,
+    ) -> Result<Option<Self>> {
         let search = (size.0 / factor, size.1 / factor);
         if search.0 < MIN_SIDE || search.1 < MIN_SIDE {
             return Ok(None);
@@ -305,8 +315,9 @@ impl Motion {
             out_size: size,
             factor,
             sizes,
-            luma: [luma_set()?, luma_set()?],
-            luma_valid: [false; 2],
+            luma: (0..slots).map(|_| luma_set()).collect::<Result<_>>()?,
+            luma_valid: vec![false; slots],
+            searched: None,
             global: sizes[4].0.min(sizes[4].1) > GLOBAL_MIN_SIDE,
             costs: Small::new(gpu, k * k, 4)?,
             centre: Small::new(gpu, 1, 8)?,
@@ -330,16 +341,20 @@ impl Motion {
     /// History slot `slot` now holds a new frame: its grey copies are stale.
     pub(crate) fn frame_replaced(&mut self, slot: usize) {
         self.luma_valid[slot] = false;
+        if self.searched.is_some_and(|(p, n)| p == slot || n == slot) {
+            self.searched = None;
+        }
     }
 
-    /// Writes the in-between frame of the frames in history slots `prev`
-    /// and `next` (their RGBA views `prev_rgba`, `next_rgba`, output size)
-    /// into `dst`.
+    /// Writes the frame at `phase` (0 = `prev`, 1 = `next`) between the
+    /// frames in history slots `prev` and `next` (their RGBA views
+    /// `prev_rgba`, `next_rgba`, output size) into `dst`.
     pub(crate) fn interpolate(
         &mut self,
         gpu: &Gpu,
         (prev, prev_rgba): (usize, &ID3D11ShaderResourceView),
         (next, next_rgba): (usize, &ID3D11ShaderResourceView),
+        phase: f32,
         dst: &ID3D11UnorderedAccessView,
     ) {
         for (slot, rgba) in [(prev, prev_rgba), (next, next_rgba)] {
@@ -348,6 +363,35 @@ impl Motion {
                 self.luma_valid[slot] = true;
             }
         }
+        if self.searched != Some((prev, next)) {
+            self.find_motion(gpu, prev, next);
+            self.searched = Some((prev, next));
+        }
+        let out = self.out_size;
+        let warp = Params {
+            size: out.into(),
+            blocks: blocks(self.sizes[0]).into(),
+            mul: self.factor as i32,
+            phase,
+            ..Default::default()
+        };
+        self.dispatch(
+            gpu,
+            &self.shaders.warp,
+            warp,
+            &[
+                Some(prev_rgba.clone()),
+                Some(next_rgba.clone()),
+                Some(self.vec[2].srv.clone()),
+            ],
+            &self.uav(dst),
+            (out.0.div_ceil(GROUP), out.1.div_ceil(GROUP)),
+        );
+    }
+
+    /// The block vectors between the frames in slots `prev` and `next`,
+    /// from their grey copies, into `vec`.
+    fn find_motion(&self, gpu: &Gpu, prev: usize, next: usize) {
         let s = self.sizes;
         if self.global {
             self.camera(gpu, prev, next);
@@ -399,26 +443,6 @@ impl Motion {
             ..full
         };
         self.search(gpu, level(0), Some(2), 2, fine);
-        // The middle frame.
-        let out = self.out_size;
-        let warp = Params {
-            size: out.into(),
-            blocks: blocks(s[0]).into(),
-            mul: self.factor as i32,
-            ..Default::default()
-        };
-        self.dispatch(
-            gpu,
-            &self.shaders.warp,
-            warp,
-            &[
-                Some(prev_rgba.clone()),
-                Some(next_rgba.clone()),
-                Some(self.vec[2].srv.clone()),
-            ],
-            &self.uav(dst),
-            (out.0.div_ceil(GROUP), out.1.div_ceil(GROUP)),
-        );
     }
 
     /// Grey copies of the RGBA frame `rgba` into slot `slot`'s levels.
@@ -678,7 +702,7 @@ mod tests {
         let f1 = frame(w, h, (2 * half.0, 2 * half.1));
         let (_t0, s0) = rgba_src(&gpu, w, h, &f0);
         let (_t1, s1) = rgba_src(&gpu, w, h, &f1);
-        let mut m = Motion::new(&gpu, (w, h))
+        let mut m = Motion::new(&gpu, (w, h), 2)
             .unwrap()
             .expect("640 px is big enough");
         assert!(
@@ -687,7 +711,7 @@ mod tests {
         );
         let (out, out_uav) = rgba_texture(&gpu, w, h);
         let views: [&ID3D11ShaderResourceView; 2] = [&s0, &s1];
-        m.interpolate(&gpu, (0, views[0]), (1, views[1]), &out_uav);
+        m.interpolate(&gpu, (0, views[0]), (1, views[1]), 0.5, &out_uav);
 
         let (bw, bh, v) = m.read_vectors(&gpu);
         // Inner blocks (content there exists in both frames) carry the pan.
@@ -760,9 +784,9 @@ mod tests {
         let mid = with_hud(frame(w, h, half), w, h);
         let (_t0, s0) = rgba_src(&gpu, w, h, &f0);
         let (_t1, s1) = rgba_src(&gpu, w, h, &f1);
-        let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+        let mut m = Motion::new(&gpu, (w, h), 2).unwrap().unwrap();
         let (out, out_uav) = rgba_texture(&gpu, w, h);
-        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), 0.5, &out_uav);
         let got = read_rgba(&gpu, &out, w, h);
 
         // Every HUD pixel comes out white (within 2 levels).
@@ -843,9 +867,9 @@ mod tests {
         let mid = shrunk((21, 9));
         let (_t0, s0) = rgba_src(&gpu, w, h, &shrunk((0, 0)));
         let (_t1, s1) = rgba_src(&gpu, w, h, &shrunk((42, 18)));
-        let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+        let mut m = Motion::new(&gpu, (w, h), 2).unwrap().unwrap();
         let (out, out_uav) = rgba_texture(&gpu, w, h);
-        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), 0.5, &out_uav);
         let got = read_rgba(&gpu, &out, w, h);
 
         let i = |x: u32, y: u32| (y * w + x) as usize;
@@ -857,6 +881,27 @@ mod tests {
         assert!(q > 30.0, "{q:.1} dB");
     }
 
+    /// At other times than the middle (#109) the pan is where it should be:
+    /// a quarter and three quarters of the way, from one search (WARP).
+    #[test]
+    fn any_time_between_the_frames() {
+        let gpu = Gpu::warp().unwrap();
+        let (w, h) = (640u32, 640u32);
+        let (_t0, s0) = rgba_src(&gpu, w, h, &frame(w, h, (0, 0)));
+        let (_t1, s1) = rgba_src(&gpu, w, h, &frame(w, h, (80, 32)));
+        let mut m = Motion::new(&gpu, (w, h), 2).unwrap().unwrap();
+        let (out, out_uav) = rgba_texture(&gpu, w, h);
+        for (phase, shift) in [(0.25, (20, 8)), (0.75, (60, 24))] {
+            m.interpolate(&gpu, (0, &s0), (1, &s1), phase, &out_uav);
+            assert_eq!(m.searched, Some((0, 1)));
+            let got = read_rgba(&gpu, &out, w, h);
+            let q = psnr_inner(&got, &frame(w, h, shift), w, h, 140);
+            assert!(q > 40.0, "phase {phase}: {q:.1} dB");
+        }
+        m.frame_replaced(1);
+        assert_eq!(m.searched, None);
+    }
+
     /// Still frames give zero vectors and the frame itself (WARP).
     #[test]
     fn still_frames_stay_still() {
@@ -864,10 +909,10 @@ mod tests {
         let (w, h) = (256u32, 192u32);
         let f = frame(w, h, (0, 0));
         let (_t, s) = rgba_src(&gpu, w, h, &f);
-        let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+        let mut m = Motion::new(&gpu, (w, h), 2).unwrap().unwrap();
         assert!(!m.global, "too small for the camera search");
         let (out, out_uav) = rgba_texture(&gpu, w, h);
-        m.interpolate(&gpu, (0, &s), (1, &s), &out_uav);
+        m.interpolate(&gpu, (0, &s), (1, &s), 0.5, &out_uav);
         let (_, _, v) = m.read_vectors(&gpu);
         assert!(v.iter().all(|[x, y]| *x == 0.0 && *y == 0.0));
         let got = read_rgba(&gpu, &out, w, h);
@@ -885,7 +930,7 @@ mod tests {
         for (w, h) in [(1280u32, 720u32), (1920, 1080)] {
             let (_t0, s0) = rgba_src(&gpu, w, h, &frame(w, h, (0, 0)));
             let (_t1, s1) = rgba_src(&gpu, w, h, &frame(w, h, (40, 10)));
-            let mut m = Motion::new(&gpu, (w, h)).unwrap().unwrap();
+            let mut m = Motion::new(&gpu, (w, h), 2).unwrap().unwrap();
             let (_out, out_uav) = rgba_texture(&gpu, w, h);
             let mut timer = GpuTimer::new(&gpu.device).unwrap();
             let mut times = Vec::new();
@@ -894,7 +939,7 @@ mod tests {
                 // Every frame is new, as in a game: grey copies each time.
                 m.frame_replaced(1);
                 timer.begin(&gpu.context);
-                m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+                m.interpolate(&gpu, (0, &s0), (1, &s1), 0.5, &out_uav);
                 timer.end(&gpu.context);
                 // SAFETY: plain call on our live context.
                 unsafe { gpu.context.Flush() };
@@ -930,10 +975,10 @@ mod tests {
         let f1 = frame(w, h, (2 * half.0, 2 * half.1));
         let (_t0, s0) = rgba_src(&gpu, w, h, &f0);
         let (_t1, s1) = rgba_src(&gpu, w, h, &f1);
-        let mut m = Motion::with_factor(&gpu, (w, h), 2).unwrap().unwrap();
+        let mut m = Motion::with_factor(&gpu, (w, h), 2, 2).unwrap().unwrap();
         assert_eq!(m.sizes[0], (640, 640));
         let (out, out_uav) = rgba_texture(&gpu, w, h);
-        m.interpolate(&gpu, (0, &s0), (1, &s1), &out_uav);
+        m.interpolate(&gpu, (0, &s0), (1, &s1), 0.5, &out_uav);
         let got = read_rgba(&gpu, &out, w, h);
         let q = psnr_inner(&got, &mid, w, h, 280);
         assert!(q > 30.0, "half-size search: {q:.1} dB");
@@ -943,15 +988,15 @@ mod tests {
     #[test]
     fn picks_the_search_size() {
         let gpu = Gpu::warp().unwrap();
-        let big = Motion::new(&gpu, (1920, 1080)).unwrap().unwrap();
+        let big = Motion::new(&gpu, (1920, 1080), 2).unwrap().unwrap();
         assert_eq!((big.factor, big.sizes[0]), (2, (960, 540)));
-        let small = Motion::new(&gpu, (1280, 720)).unwrap().unwrap();
+        let small = Motion::new(&gpu, (1280, 720), 2).unwrap().unwrap();
         assert_eq!((small.factor, small.sizes[0]), (1, (1280, 720)));
     }
 
     #[test]
     fn too_small_gives_none() {
         let gpu = Gpu::warp().unwrap();
-        assert!(Motion::new(&gpu, (127, 400)).unwrap().is_none());
+        assert!(Motion::new(&gpu, (127, 400), 2).unwrap().is_none());
     }
 }

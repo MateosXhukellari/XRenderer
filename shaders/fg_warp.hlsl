@@ -4,6 +4,12 @@
 // frame 0 at p - v and frame 1 at p + v, so no holes appear. With `mul` = 2
 // the vectors came from a half-size search: looked up at p / 2, doubled.
 //
+// Any time between the frames (#109): v is half the motion, so at `phase`
+// (0 = frame 0, 1 = frame 1) a pixel came from frame 0 at p - 2 phase v and
+// goes to frame 1 at p + 2 (1 - phase) v, and the nearer frame counts more.
+// The vectors belong to the middle frame; using them at the same p for other
+// times is off only where neighbouring blocks move differently.
+//
 // Still pixels (#110): a pixel that is the same in both frames at the same
 // place, with enough such neighbours, is kept where it is instead of
 // warped. A HUD over a panning world shares its 8x8 blocks with the
@@ -105,17 +111,19 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         float3 a = prev.Load(int3(q, 0)).rgb;
         float3 b = next.Load(int3(q, 0)).rgb;
-        dst[id.xy] = float4(0.5 * (a + b), 1.0);
+        dst[id.xy] = float4(lerp(a, b, phase), 1.0);
         return;
     }
     float2 p = float2(id.xy) + 0.5;
     float f = float(max(mul, 1));
     float2 v = f * vec.SampleLevel(linear_clamp, p / f / float2(blocks * BLOCK), 0);
-    float3 c0 = sharp_at(prev, p - v);
-    float3 c1 = sharp_at(next, p + v);
+    float2 p0 = p - 2.0 * phase * v;
+    float2 p1 = p + 2.0 * (1.0 - phase) * v;
+    float3 c0 = sharp_at(prev, p0);
+    float3 c1 = sharp_at(next, p1);
     // Only moving pixels sample elsewhere; a still sample there is in front.
-    bool hid0 = any(v != 0) && still_at(int2(floor(p - v)));
-    bool hid1 = any(v != 0) && still_at(int2(floor(p + v)));
-    float3 c = hid0 == hid1 ? 0.5 * (c0 + c1) : (hid0 ? c1 : c0);
+    bool hid0 = any(v != 0) && still_at(int2(floor(p0)));
+    bool hid1 = any(v != 0) && still_at(int2(floor(p1)));
+    float3 c = hid0 == hid1 ? lerp(c0, c1, phase) : (hid0 ? c1 : c0);
     dst[id.xy] = float4(c, 1.0);
 }
