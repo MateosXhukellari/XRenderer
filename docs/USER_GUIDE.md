@@ -43,6 +43,8 @@ If the game runs as administrator, start `XRender.exe` as administrator too.
   screen. On 60 Hz it works at about 40 fps and below, and pauses above that.
 - Turn off the game's **motion blur**. Blurred edges are hard to follow.
 - It adds a little input delay.
+- **Steady motion** evens out the movement when the game delivers its frames
+  unevenly, for a little more input delay.
 
 ## Known issues
 
