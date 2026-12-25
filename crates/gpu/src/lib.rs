@@ -60,7 +60,7 @@ pub use duplication::ScreenCapture;
 pub use framegen::{FrameGenMode, refresh_period};
 pub use fsr::DEFAULT_SHARPNESS as FSR_DEFAULT_SHARPNESS;
 pub use network::Network;
-pub use present::Presenter;
+pub use present::{Presenter, Steady};
 pub use probe::{BINS as EDGE_BINS, EdgeProbe, EdgeStats};
 pub use remote::{StopResult, is_running, listen_for_stop, stop_running, window_titles};
 pub use repeat::{Checked, RepeatCheck};

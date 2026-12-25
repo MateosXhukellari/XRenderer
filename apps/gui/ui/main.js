@@ -2,7 +2,7 @@
 // side (src/app.rs) and shows its stats twice a second.
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
-const CHECKS = ["framegen", "border", "cursor", "compare", "windowed"];
+const CHECKS = ["framegen", "steady", "border", "cursor", "compare", "windowed"];
 
 // The upscaler list's value for FSR 1. A colon can't be in a folder name,
 // so no pack can clash with it.
@@ -55,6 +55,7 @@ function readForm() {
 function update() {
   $("options").disabled = running || busy;
   $("compare").disabled = !$("pack").value;
+  $("steady").disabled = !$("framegen").checked;
   $("sharpness-row").hidden = $("pack").value !== FSR;
   $("scale-row").hidden = !$("windowed").checked;
   $("scale").disabled = !$("windowed").checked;

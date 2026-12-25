@@ -17,6 +17,8 @@ pub struct Settings {
     pub sharpness: Option<f32>,
     pub compare: bool,
     pub framegen: bool,
+    /// Even motion for one refresh more latency (#109).
+    pub steady: bool,
     /// Output in a normal window instead of over the game.
     pub windowed: bool,
     pub scale: f32,
@@ -34,6 +36,7 @@ impl Default for Settings {
             sharpness: Some(0.2),
             compare: false,
             framegen: false,
+            steady: false,
             windowed: false,
             scale: 1.5,
             border: true,
@@ -60,6 +63,9 @@ impl Settings {
         }
         if self.framegen {
             args.push("--framegen".into());
+            if self.steady {
+                args.push("--steady".into());
+            }
         }
         if self.windowed {
             args.extend([
@@ -103,6 +109,7 @@ mod tests {
             sharpness: None,
             compare: true,
             framegen: true,
+            steady: true,
             windowed: true,
             scale: 2.0,
             border: false,
@@ -121,6 +128,7 @@ mod tests {
                 "off",
                 "--compare",
                 "--framegen",
+                "--steady",
                 "--windowed",
                 "--scale",
                 "2",
@@ -128,6 +136,17 @@ mod tests {
                 "--no-cursor"
             ]
         );
+    }
+
+    #[test]
+    fn steady_needs_framegen() {
+        // The runtime refuses --steady without frame generation.
+        let s = Settings {
+            window: "Game".into(),
+            steady: true,
+            ..Default::default()
+        };
+        assert!(!s.args(Path::new("packs")).contains(&"--steady".into()));
     }
 
     #[test]

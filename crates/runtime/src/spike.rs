@@ -7,17 +7,17 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     Capture, CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
-    RepeatCheck, ScreenCapture, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c,
+    RepeatCheck, ScreenCapture, Steady, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c,
     process_memory, refresh_period, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
-use crate::pacing::{Cadence, GenerateSwitch};
+use crate::pacing::{Cadence, GenerateSwitch, SteadyDelay};
 use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--fsr [--sharpness S|off]] [--compare] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--fsr [--sharpness S|off]] [--compare] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--steady] [--soak] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -59,6 +59,11 @@ pub const USAGE: &str =
                    blur for it (XRender never changes game settings)
   --framegen-mix   frame generation with a plain 50/50 mix instead (ghosts
                    on motion), to compare
+  --steady         with frame generation: show the game a fixed two
+                   refreshes late (at 30 fps on 60 Hz) and pick every
+                   picture by time (#109), so motion stays even when the
+                   game's frames come early or late. Costs one more
+                   refresh of latency
   --soak           memory soak test (#20): exit with code 3 if RAM or VRAM
                    grew from the second minute to the last one. The
                    check is printed after any run of 3 minutes or more;
@@ -140,6 +145,8 @@ pub struct Args {
     pub capture: CaptureMode,
     /// Frame generation (#61) and how in-between frames are made.
     pub framegen: Option<FrameGenMode>,
+    /// Frame generation picks each picture by time (#109).
+    pub steady: bool,
     pub soak: bool,
     pub debug: bool,
 }
@@ -160,6 +167,7 @@ impl Args {
             probe: false,
             capture: CaptureMode::Window,
             framegen: None,
+            steady: false,
             soak: false,
             debug: cfg!(debug_assertions),
         };
@@ -216,6 +224,7 @@ impl Args {
                 }
                 "--framegen" => args.framegen = Some(FrameGenMode::Motion),
                 "--framegen-mix" => args.framegen = Some(FrameGenMode::Mix),
+                "--steady" => args.steady = true,
                 "--soak" => args.soak = true,
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
@@ -231,6 +240,9 @@ impl Args {
         }
         if sharpness_given && !args.fsr {
             return Err("--sharpness needs --fsr".into());
+        }
+        if args.steady && args.framegen.is_none() {
+            return Err("--steady needs --framegen or --framegen-mix".into());
         }
         Ok(args)
     }
@@ -404,6 +416,27 @@ fn open_capture(
     })
 }
 
+/// Takes the repeat check's answers (all of them with `block`, else those
+/// ready). A new picture goes into `fresh`; a repeat is only counted: the
+/// picture in `capture` is unchanged, so a new frame pulled before it is
+/// still the one to show.
+fn take_answers(
+    check: &mut RepeatCheck,
+    gpu: &Gpu,
+    block: bool,
+    fresh: &mut Option<Option<i64>>,
+    repeats: &mut u32,
+) -> xrender_gpu::Result<()> {
+    while let Some(c) = check.next(gpu, block)? {
+        if c.repeat {
+            *repeats += 1;
+        } else {
+            *fresh = Some(c.captured);
+        }
+    }
+    Ok(())
+}
+
 /// Runs until the window closes, Ctrl+C or `--seconds`. See [`Outcome`].
 pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     set_dpi_aware();
@@ -519,7 +552,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     // the monitor's refresh rate.
     let refresh = refresh_period();
     if args.framegen.is_some() {
-        let motion = presenter.set_framegen(&gpu, args.framegen)?;
+        let motion = presenter.set_framegen(&gpu, args.framegen, args.steady)?;
         let how = if motion {
             "frames follow the motion"
         } else {
@@ -533,10 +566,20 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             ),
             None => println!("frame generation: monitor refresh rate unknown, so it stays off"),
         }
+        if args.steady {
+            println!(
+                "frame generation: steady timing on (pictures picked by time, one refresh more latency)"
+            );
+        }
         println!("{MOTION_BLUR_HINT}");
     }
     let mut cadence = Cadence::new();
     let mut generate_switch = GenerateSwitch::default();
+    // Steady timing (#109): how far behind the game to run.
+    let mut steady_delay = SteadyDelay::default();
+    let mut delay = Duration::ZERO;
+    // A captured frame may be waiting: pull it without sleeping first.
+    let mut pull_next = false;
     let mut soak = Soak::new();
     let mut generating = false;
     let mut repeats = match args.framegen {
@@ -699,7 +742,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             // them below, so WGC's queue can't fill up and stall, and the
             // repeat check keeps comparing neighbours.
             capture.wait_for_frame(Duration::from_millis(20));
-        } else if !slot {
+        } else if !slot && !pull_next {
             let t = Instant::now();
             // A short timeout keeps the window responsive if nothing shows.
             // With the repeat check, an arriving frame wakes the loop too,
@@ -740,7 +783,17 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
         // With the repeat check, frames are pulled (and their check
         // submitted) as they arrive; otherwise only when a slot is free.
         // Not while holding: the held frame is the one in `capture`.
-        if !presenter.holding() && (slot || repeats.is_some() || away) {
+        //
+        // Steady timing (#109) needs every new frame in the history before
+        // the next one replaces it in `capture`. So look first whether the
+        // frame there is new (long answered, normally); if so, add it in
+        // this pass and pull the next one right after.
+        let steady = args.steady && generating && !away;
+        if let (true, Some(check)) = (steady, &mut repeats) {
+            take_answers(check, &gpu, true, &mut fresh, &mut stats.repeats)?;
+        }
+        pull_next = steady && fresh.is_some();
+        if !presenter.holding() && !pull_next && (slot || repeats.is_some() || away) {
             let t = Instant::now();
             let latest = capture.latest_frame()?;
             pass.capture = t.elapsed();
@@ -757,19 +810,13 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             // generation never runs. Take the answers the GPU has; when a
             // frame is about to be shown, wait for all of them.
             let block = slot && !presenter.holding();
-            while let Some(c) = check.next(&gpu, block)? {
-                if c.repeat {
-                    // The picture in `capture` is unchanged, so a new frame
-                    // pulled before it is still the one to show.
-                    stats.repeats += 1;
-                } else {
-                    fresh = Some(c.captured);
-                }
-            }
+            take_answers(check, &gpu, block, &mut fresh, &mut stats.repeats)?;
             if block {
                 stats.repeat_wait.add(check.take_wait());
             }
         }
+        // Whether this pass showed a new game frame or a steady picture.
+        let mut showed = false;
         if slot && presenter.holding() {
             // The real frame behind last refresh's generated one (#61).
             let t = Instant::now();
@@ -780,7 +827,7 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
             pass.present = t.elapsed();
             stats.present_cpu.add(pass.present);
             slot = false;
-        } else if slot {
+        } else if slot || steady {
             match fresh.take() {
                 Some(captured) => {
                     // A repeat pulled after the new frame replaced it in
@@ -815,7 +862,15 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     }
                     let t = Instant::now();
                     let was = presenter.upscaler_name();
-                    if generate {
+                    let mut queued = false;
+                    if let (true, true, Some(i), Some(r)) =
+                        (args.steady, generate, cadence.average(), refresh)
+                    {
+                        // Shown when its time comes, below.
+                        delay = steady_delay.update(i, r);
+                        presenter.add_frame(&gpu, frame)?;
+                        queued = true;
+                    } else if generate {
                         if presenter.present_generated(&gpu, frame)? {
                             stats.generated += 1;
                         }
@@ -829,27 +884,53 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
                     if let Some(p) = &probe {
                         p.add(&gpu, frame);
                     }
-                    stats.present_cpu.add(pass.present);
-                    stats.presented += 1;
                     stats.game += 1;
-                    slot = false;
-                    if let Some(since) = waiting_since.take() {
-                        if !args.windowed {
-                            window.set_visible(true);
-                        }
-                        println!(
-                            "[{:>8.3} s] first frame {} ms after the game came back: overlay shown",
-                            started.elapsed().as_secs_f64(),
-                            since.elapsed().as_millis()
-                        );
+                    if !queued {
+                        stats.present_cpu.add(pass.present);
+                        stats.presented += 1;
+                        slot = false;
+                        showed = true;
                     }
                 }
+                // Steady timing: a picture may still be due, below.
+                None if args.steady && generating => {}
                 // Nothing new (a static window sends no frames): keep the
                 // slot and sleep until a frame comes, instead of spinning.
                 None => {
                     capture.wait_for_frame(Duration::from_millis(50));
                 }
             }
+        }
+        // Steady timing (#109): each refresh shows the game as it was
+        // `delay` ago, whether or not a new frame came in this pass.
+        if let (true, true, true, Some(r)) = (slot, args.steady, generating, refresh)
+            && let Some(frame) = capture.frame()
+        {
+            let t = Instant::now();
+            let shown = presenter.present_steady(&gpu, frame, delay, r)?;
+            if shown == Steady::Nothing {
+                // The game's next frame is late (or the picture stands
+                // still): show it as soon as it comes, or look again soon.
+                capture.wait_for_frame(r / 2);
+            } else {
+                let cpu = t.elapsed();
+                pass.present += cpu;
+                stats.present_cpu.add(cpu);
+                stats.presented += 1;
+                stats.generated += u32::from(shown == Steady::Generated);
+                slot = false;
+                showed = true;
+            }
+        }
+        if showed && let Some(since) = waiting_since.take() {
+            if !args.windowed {
+                window.set_visible(true);
+            }
+            println!(
+                "[{:>8.3} s] first frame {} ms after the game came back: overlay shown",
+                started.elapsed().as_secs_f64(),
+                since.elapsed().as_millis()
+            );
         }
         if let Some(d) = presenter.displayed_latency() {
             stats.added.add(d);
@@ -986,6 +1067,7 @@ mod tests {
         assert!(!a.probe);
         assert_eq!(a.capture, CaptureMode::Window);
         assert!(a.framegen.is_none());
+        assert!(!a.steady);
         assert!(!a.soak);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
@@ -1012,6 +1094,7 @@ mod tests {
             "--capture",
             "screen",
             "--framegen",
+            "--steady",
             "--soak",
             "--no-debug",
         ])
@@ -1032,6 +1115,7 @@ mod tests {
                 probe: true,
                 capture: CaptureMode::Screen,
                 framegen: Some(FrameGenMode::Motion),
+                steady: true,
                 soak: true,
                 debug: false
             }
@@ -1049,6 +1133,7 @@ mod tests {
         assert!(parse(&["--sharpness", "1"]).is_err()); // needs --fsr
         assert!(parse(&["--fsr", "--sharpness", "5"]).is_err());
         assert!(parse(&["--fsr", "--sharpness"]).is_err());
+        assert!(parse(&["--steady"]).is_err()); // needs --framegen
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());
         assert!(parse(&["--scale", "x"]).is_err());
