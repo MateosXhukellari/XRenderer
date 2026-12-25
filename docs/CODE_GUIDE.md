@@ -840,7 +840,18 @@ Builds the runtime and the settings app and copies them, with the model
 packs, into `dist/XRender/` (gitignored). `XRender.exe` there is the app
 (`xrender-gui.exe` renamed); it looks for `xrender-runtime.exe` and
 `packs/` next to itself, so the folder works from anywhere. `-SkipBuild`
-packages the last release build. A signed installer is #25.
+packages the last release build.
+
+The runtime is built with `+crt-static`: Microsoft's C runtime goes into the
+exe. Otherwise it needs `vcruntime140.dll`, which a clean Windows doesn't
+have. The script stops if the exe still asks for it. (Tauri's build does the
+same for the settings app.)
+
+`-Zip` also makes `dist/XRender-<version>-win64.zip` for testers (#25): both
+programs, `docs/USER_GUIDE.md` as `README.md`, and the licenses of XRender, FSR
+1, every crate in the two programs, and Rust's standard library. It has **no
+model packs**, because DECISIONS keeps those private; FSR 1 needs none. The
+programs aren't signed, so Windows may warn about them.
 
 ### `training/requirements-torch.txt`
 
