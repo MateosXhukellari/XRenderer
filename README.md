@@ -1,13 +1,18 @@
 # XRender
 
 A third-party game upscaler for low-spec GPUs, Windows first. You run the game
-at a lower resolution, and a tiny game-specific neural network restores
-sharpness on top of a bicubic upscale. The GPU does less work, so you get
-steadier fps and less heat.
+at a lower resolution and XRender shows it upscaled over the whole screen. The
+GPU does less work, so you get steadier fps and less heat.
 
-> **Status: M0 bootstrap.** Nothing renders yet. See `docs/ROADMAP.md`.
+- **Upscaling:** FSR 1, or a tiny neural network trained on open images (still
+  too slow for most games, #67).
+- **Frame generation:** shows a 30 fps game at 60 fps on a 60 Hz monitor.
 
-First target: Sekiro: Shadows Die Twice (DX11) on a GTX 1660 Ti.
+> **Status: before the first beta.** It runs, but has only been tested on one
+> PC (GTX 1660 Ti, Windows 10). **For single-player games only.**
+
+To play with it, read the [user guide](docs/USER_GUIDE.md): setup, known issues
+and how to report a problem. The rest of this file is for working on the code.
 
 ## Windows quickstart
 
@@ -88,6 +93,9 @@ python -m xrender_train.capture --out ..\data\sekiro --slug my-scene  # Windows:
 Then double-click `dist\XRender\XRender.exe`. The folder holds everything the
 app needs and can be moved; keep its files together. Run the script again
 after pulling changes.
+
+`.\scripts\package.ps1 -Zip` also makes `dist\XRender-<version>-win64.zip` to
+give to testers: the app, the user guide and the licenses, without model packs.
 
 Pick the game's window, choose the options and press Start. Closing the
 settings app leaves the upscaler running; open it again to stop it. If the
