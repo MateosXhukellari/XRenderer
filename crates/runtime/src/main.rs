@@ -12,6 +12,25 @@
 //! `[target.'cfg(windows)'.dependencies]`.
 #![forbid(unsafe_code)]
 
+// Every line the runtime prints also goes to the `--log` file (#98). These
+// shadow the standard macros for the whole crate (macros defined before the
+// `mod` lines are visible in those modules), so call sites stay plain
+// `println!`. See log.rs.
+#[allow(unused_macros)]
+macro_rules! println {
+    ($($arg:tt)*) => {
+        $crate::log::line(false, format_args!($($arg)*))
+    };
+}
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::log::line(true, format_args!($($arg)*))
+    };
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+mod log;
 // Plain logic, no Windows calls: built and tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pacing;
@@ -80,6 +99,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(path) = &args.log
+        && let Err(e) = log::open(std::path::Path::new(path))
+    {
+        eprintln!("--log {path:?}: {e}");
+        std::process::exit(2);
+    }
     if let Err(e) = xrender_gpu::listen_for_stop() {
         eprintln!("note: --stop and the settings app can't stop this run: {e}");
     }

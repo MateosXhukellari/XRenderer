@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use xrender_gpu::{
     Capture, CursorLock, EdgeProbe, EdgeStats, FrameGenMode, Gpu, Network, OutputWindow, Presenter,
-    RepeatCheck, ScreenCapture, Steady, SystemCursor, TargetWindow, WindowCapture, catch_ctrl_c,
-    process_memory, refresh_period, scaled_position, set_dpi_aware, stop_requested,
+    QuickEditOff, RepeatCheck, ScreenCapture, Steady, SystemCursor, TargetWindow, WindowCapture,
+    catch_ctrl_c, process_memory, refresh_period, scaled_position, set_dpi_aware, stop_requested,
 };
 use xrender_pack::Pack;
 
@@ -17,7 +17,7 @@ use crate::soak::{Soak, Verdict};
 use crate::watch::{Pass, Watch};
 
 pub const USAGE: &str =
-    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--fsr [--sharpness S|off]] [--compare] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--steady] [--soak] [--debug | --no-debug]
+    "usage: xrender-runtime [--window TITLE] [--seconds N] [--pack DIR] [--fsr [--sharpness S|off]] [--compare] [--windowed [--scale F]] [--no-border] [--no-cursor] [--probe] [--capture window|screen] [--framegen | --framegen-mix] [--steady] [--soak] [--log FILE] [--debug | --no-debug]
 
   --window TITLE   exact title of the window to capture (default: Sekiro)
   --seconds N      stop after N seconds (default: until the window closes or Ctrl+C)
@@ -68,6 +68,9 @@ pub const USAGE: &str =
                    grew from the second minute to the last one. The
                    check is printed after any run of 3 minutes or more;
                    meant for runs of an hour
+  --log FILE       also write every line to FILE (UTF-8), flushed line by
+                   line, so the end summary survives Ctrl+C (#98). Use it
+                   instead of `| Tee-Object`, which Ctrl+C stops
   --list-windows   print the titles of the open windows and exit
   --status         exit with code 0 if XRender is running, 1 if not
   --stop           stop the running XRender, like Ctrl+C in its terminal
@@ -148,6 +151,7 @@ pub struct Args {
     /// Frame generation picks each picture by time (#109).
     pub steady: bool,
     pub soak: bool,
+    pub log: Option<String>,
     pub debug: bool,
 }
 
@@ -169,6 +173,7 @@ impl Args {
             framegen: None,
             steady: false,
             soak: false,
+            log: None,
             debug: cfg!(debug_assertions),
         };
         let mut sharpness_given = false;
@@ -226,6 +231,7 @@ impl Args {
                 "--framegen-mix" => args.framegen = Some(FrameGenMode::Mix),
                 "--steady" => args.steady = true,
                 "--soak" => args.soak = true,
+                "--log" => args.log = Some(it.next().ok_or("--log needs a file name")?),
                 "--debug" => args.debug = true,
                 "--no-debug" => args.debug = false,
                 "-h" | "--help" => return Err("help".into()),
@@ -443,6 +449,13 @@ pub fn run(args: &Args) -> Result<Outcome, Box<dyn Error>> {
     // Ctrl+C ends the loop instead of the process, so the cursor is always
     // given back (#85) and the summary is printed.
     catch_ctrl_c()?;
+    // A click in the console would pause us at the next line (#98).
+    let quick_edit = QuickEditOff::new();
+    if quick_edit.changed() {
+        println!(
+            "console: text selection (QuickEdit) off while running, so a click can't pause XRender"
+        );
+    }
     let target = TargetWindow::find(&args.window).ok_or_else(|| {
         format!(
             "no window titled {:?}. Is it open? The title must match exactly.",
@@ -1069,6 +1082,7 @@ mod tests {
         assert!(a.framegen.is_none());
         assert!(!a.steady);
         assert!(!a.soak);
+        assert_eq!(a.log, None);
         assert_eq!(a.debug, cfg!(debug_assertions));
     }
 
@@ -1096,6 +1110,8 @@ mod tests {
             "--framegen",
             "--steady",
             "--soak",
+            "--log",
+            "data/run.log",
             "--no-debug",
         ])
         .unwrap();
@@ -1117,6 +1133,7 @@ mod tests {
                 framegen: Some(FrameGenMode::Motion),
                 steady: true,
                 soak: true,
+                log: Some("data/run.log".into()),
                 debug: false
             }
         );
@@ -1134,6 +1151,7 @@ mod tests {
         assert!(parse(&["--fsr", "--sharpness", "5"]).is_err());
         assert!(parse(&["--fsr", "--sharpness"]).is_err());
         assert!(parse(&["--steady"]).is_err()); // needs --framegen
+        assert!(parse(&["--log"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--scale", "0.5"]).is_err());
         assert!(parse(&["--scale", "x"]).is_err());
