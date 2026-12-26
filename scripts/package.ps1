@@ -8,7 +8,8 @@
 #   .\scripts\package.ps1              build, then package
 #   .\scripts\package.ps1 -SkipBuild   package the last release build
 #   .\scripts\package.ps1 -Zip         also make a zip for testers (#25):
-#                                      user guide and licenses, no model packs
+#                                      start page, user guide and
+#                                      licenses, no model packs
 param([switch]$SkipBuild, [switch]$Zip)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -62,6 +63,7 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 Copy-Item (Join-Path $dist "XRender.exe"), (Join-Path $dist "xrender-runtime.exe") $staging
 Copy-Item (Join-Path $root "LICENSE-MIT"), (Join-Path $root "LICENSE-APACHE") $staging
 Copy-Item (Join-Path $root "docs\USER_GUIDE.md") (Join-Path $staging "README.md")
+Copy-Item (Join-Path $root "docs\START_HERE.txt") (Join-Path $staging "START-HERE.txt")
 
 # Licenses: AMD's notice from the shader, then every crate in the two programs.
 $utf8 = New-Object Text.UTF8Encoding $false
