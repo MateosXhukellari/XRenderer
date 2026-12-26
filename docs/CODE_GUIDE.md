@@ -848,7 +848,8 @@ have. The script stops if the exe still asks for it. (Tauri's build does the
 same for the settings app.)
 
 `-Zip` also makes `dist/XRender-<version>-win64.zip` for testers (#25): both
-programs, `docs/USER_GUIDE.md` as `README.md`, and the licenses of XRender, FSR
+programs, `docs/START_HERE.txt` (what a tester does and sends back),
+`docs/USER_GUIDE.md` as `README.md`, and the licenses of XRender, FSR
 1, every crate in the two programs, and Rust's standard library. It has **no
 model packs**, because DECISIONS keeps those private; FSR 1 needs none. The
 programs aren't signed, so Windows may warn about them.

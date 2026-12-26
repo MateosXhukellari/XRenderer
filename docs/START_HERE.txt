@@ -1,0 +1,86 @@
+XRender - test version
+======================
+
+Thanks for testing! XRender runs next to your game. The game runs at a low
+resolution, and XRender shows it sharper over your whole screen. It can also
+turn a steady 30 fps into 60.
+
+It has only been tried on one PC so far, so problems are useful to hear about.
+
+  ONLY USE IT WITH SINGLE-PLAYER GAMES.
+  Anti-cheat software may object to it, and you could lose your account.
+
+
+1. SET UP THE GAME
+------------------
+In the game's video settings:
+
+  - Display mode:  Windowed (not borderless, not fullscreen)
+  - Resolution:    1280x720 on a 1920x1080 screen
+                   (on another screen: about two thirds of its width and height)
+  - Motion blur:   Off
+  - V-Sync and other settings: as you like
+
+
+2. RUN 1: SHARPER PICTURE (about 10 minutes)
+--------------------------------------------
+  1. Unzip the whole folder. Don't start XRender from inside the zip.
+  2. Start the game, then open XRender.exe. Windows may warn about an unknown
+     publisher, because the program isn't signed.
+  3. Choose:
+       Game              your game (press Refresh if it isn't listed)
+       Upscaler          FSR 1
+       Sharpening        Strong
+       Frame generation  off
+  4. Press Start, click the game and play.
+  5. To stop: Alt+Tab to XRender and press Stop.
+  6. SAVE THE LOG NOW (see 4). The next Start replaces it.
+
+
+3. RUN 2: SMOOTHER MOTION (about 10 minutes)
+--------------------------------------------
+  1. Cap the game at HALF your screen's refresh rate: 30 fps on a 60 Hz
+     screen, 72 fps on a 144 Hz screen. If the game can't hold that number,
+     set the screen to 60 Hz in Windows and cap the game at 30.
+  2. In XRender, turn on "Frame generation" and "Steady motion".
+  3. Press Start and play. Include some fast camera turns.
+  4. Press Stop and save the log again.
+
+
+4. SAVE THE LOG
+---------------
+Press Windows+R, paste this line and press Enter:
+
+  %LOCALAPPDATA%\io.github.mateosxhukellari.xrender
+
+Copy run.log somewhere else and rename it, such as run1.log or run2.log.
+It has no pictures, but it does list the titles of windows you switched to.
+Read through it before you share it.
+
+
+5. SEND BACK
+------------
+Send both logs to the person who gave you XRender, with:
+
+  - Graphics card:
+  - Windows version (10 or 11):
+  - Screen resolution and refresh rate:
+  - Game:
+  - Run 1: was the picture good? Did the game slow down?
+  - Run 2: was it smooth? Any flicker, smearing or lag? When?
+  - Anything that broke:
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+  - XRender's window doesn't open: install the Microsoft Edge WebView2
+    "Evergreen" runtime from Microsoft's website.
+  - Nothing happens in the game: if the game runs as administrator, start
+    XRender.exe as administrator too.
+  - The picture is still on screen after closing XRender: open XRender again
+    and press Stop.
+  - The picture looks different after minimizing the game: set the game's
+    resolution again.
+
+README.md has more details. To remove XRender, press Stop and delete this
+folder and the log folder from step 4.
